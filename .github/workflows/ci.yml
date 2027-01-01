@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install toolchain and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev openssl pkg-config systemd util-linux
+          node --version
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - name: Verify the packaged user service
+        run: |
+          cargo build --locked
+          sudo install -Dm755 target/debug/grokbot-headless-rs /usr/bin/grokbot-headless-rs
+          XDG_RUNTIME_DIR="$(mktemp -d)" systemd-analyze --user verify grokbot-headless-rs.service
+
+  package:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - name: Install Arch build dependencies
+        run: pacman -Syu --needed --noconfirm git rust nodejs openssl pkgconf systemd util-linux
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check both recipes and package the proposed revision
+        shell: bash
+        run: |
+          useradd --create-home builder
+          cp -a . /home/builder/project
+          chown -R builder:builder /home/builder/project
+          runuser -u builder -- bash -eo pipefail <<'BUILD'
+          cd /home/builder/project/packaging/aur
+          cmp PKGBUILD ../omarchy/grokbot-headless-rs/PKGBUILD
+          makepkg --printsrcinfo | diff -u .SRCINFO -
+          # Use makepkg's source cache so a PR needs no published tag.
+          version=$(sed -n 's/^pkgver=//p' PKGBUILD)
+          git clone --mirror ../.. grokbot-headless-rs
+          git -C grokbot-headless-rs tag -f "v$version" "$(git rev-parse HEAD)"
+          makepkg --holdver --noconfirm
+          for path in usr/bin/grokbot-headless-rs usr/lib/systemd/user/grokbot-headless-rs.service \
+                      usr/share/{licenses/grokbot-headless-rs/LICENSE,doc/grokbot-headless-rs/README.md}; do
+            bsdtar -tf grokbot-headless-rs-[0-9]*.pkg.tar.zst "$path"
+          done
+          BUILD

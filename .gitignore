@@ -1,0 +1,10 @@
+/target/
+*.pkg.tar.*
+packaging/**/pkg/
+packaging/**/src/
+packaging/**/grokbot-headless-rs.git/
+credentials.json
+machine.json
+local-exec-*.json
+/packaging/aur/grokbot-headless-rs/
+/packaging/omarchy/grokbot-headless-rs/grokbot-headless-rs/

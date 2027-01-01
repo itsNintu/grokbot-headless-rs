@@ -1,2 +1,265 @@
 # grokbot-headless-rs
-Rust headless background service that runs the official Grok Bot local-computer daemon without the Electron window (systemd user service)
+
+Run the official Grok Bot local-computer daemon at boot on a Linux host with no
+display or desktop session. A native Rust supervisor handles browser sign-in,
+machine registration, credential renewal and process restarts. It starts the
+installed app in Node mode with `ELECTRON_RUN_AS_NODE=1` and sends the daemon
+its bootstrap over Node IPC. No Electron window, renderer, X11, Wayland, Xvfb
+or separately installed Node.js runtime is needed for operation.
+
+**Compatibility is experimental.** This uses an internal protocol. The
+[MIT-licensed Node reference](https://github.com/andreanjos/grokbot-headless/tree/1e3e666cef9799627ed00cad6e08f540d916fd56)
+reports testing Grok Bot **0.30.0**. The Rust implementation has been tested
+with a loopback HTTPS server and a fake daemon using real Node IPC. It still
+needs verification with the official app and a live account. Newer versions
+can pass local checks while changing the remote protocol or startup behavior.
+
+## Requirements
+
+- Linux with systemd user services, a persistent home available at boot, and
+  network access. Use a dedicated, unprivileged Linux account when possible.
+- The official Grok Bot Linux app, normally in `/opt/Grok Bot`. Omarchy's
+  [grok-bot package](https://github.com/omacom/omarchy-pkgs/tree/master/pkgbuilds/grok-bot)
+  installs it there. The supervisor contains no proprietary app code.
+- A Grok Bot account with local-computer access and a browser on any device.
+- OpenSSL and an up-to-date CA certificate store.
+
+The binary, package and user unit are all named `grokbot-headless-rs`. This
+keeps them separate from the reference's `grok-bot-headless` command and
+state. Stop any existing controller before setting this one up.
+
+## Install
+
+### Arch and Omarchy packages
+
+The recipes are staged for submission. Until published, use the source
+instructions below. Once available, choose **one** installation method.
+
+| Source | Command |
+| --- | --- |
+| Omarchy repository | `sudo pacman -S grok-bot grokbot-headless-rs` |
+| AUR | `yay -S grokbot-headless-rs` or `paru -S grokbot-headless-rs` |
+
+The AUR package lists `grok-bot` as an optional dependency so a separate
+official installation works too. Install the app before the local check.
+The package provides `/usr/bin/grokbot-headless-rs` and
+`/usr/lib/systemd/user/grokbot-headless-rs.service`. Enable it for the
+intended Linux user after sign-in. No other account is enrolled.
+
+### From source
+
+Use a current stable Rust toolchain, a C toolchain, pkg-config and OpenSSL
+development files. For example, on Arch run
+`sudo pacman -S --needed base-devel git rust openssl`. To install in your home
+directory, run these commands as the service user.
+
+```sh
+git clone https://github.com/itsNintu/grokbot-headless-rs.git
+cd grokbot-headless-rs
+cargo build --release --locked
+install -Dm755 target/release/grokbot-headless-rs "$HOME/.local/bin/grokbot-headless-rs"
+install -d "$HOME/.config/systemd/user"
+sed 's|/usr/bin/grokbot-headless-rs|%h/.local/bin/grokbot-headless-rs|g' \
+  grokbot-headless-rs.service > "$HOME/.config/systemd/user/grokbot-headless-rs.service"
+export PATH="$HOME/.local/bin:$PATH"
+systemctl --user daemon-reload
+```
+
+Keep `~/.local/bin` on your shell's PATH for future CLI use. If switching to
+the package later, remove the per-user binary and unit first to avoid
+shadowing the packaged files.
+
+## First sign-in and boot
+
+Run the following **as the user that will execute approved actions**. Use a
+private interactive terminal, for example over SSH with a TTY.
+
+```sh
+grokbot-headless-rs check --local
+grokbot-headless-rs login
+```
+
+Open the one-time link in a browser, finish signing in, and wait for the CLI
+to confirm authorization. Login uses OAuth with PKCE. Redirected output is
+refused to keep the link out of logs. Avoid recorded terminal sessions.
+
+**Register the machine** by setting its policy. Only the `policy` command
+registers the computer and synchronizes the backend permission. Then check
+that the service can issue both runtime credentials.
+
+```sh
+grokbot-headless-rs policy ask
+grokbot-headless-rs check
+```
+
+After both commands succeed, enable the unit and lingering. Lingering starts
+your user manager at boot and keeps it running after logout.
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now grokbot-headless-rs.service
+sudo loginctl enable-linger "$USER"
+loginctl show-user "$USER" -p Linger
+grokbot-headless-rs status
+```
+
+Expect `Linger=yes`, `serviceState` of `active`, and `daemonAlive` of `true`
+once the daemon publishes its PID. After reboot, check the service start
+time in the journal to confirm startup before an interactive login.
+
+## Operations
+
+| Command | What it does |
+| --- | --- |
+| `grokbot-headless-rs check --local` | Checks the executable and archive, resolves the daemon entry point and reads the actual installed version. No account or network required. |
+| `grokbot-headless-rs check` | Also validates account credentials, refreshes them as needed and writes a fresh pair of runtime credentials. Sends no tool request. |
+| `grokbot-headless-rs run` | Supervises the daemon in the foreground. Stop the unit first. Ctrl-C or SIGTERM shuts it down. |
+| `grokbot-headless-rs status` | Prints JSON with machine label and ID, discovered PID and liveness, policy, credential expiries in Unix milliseconds, data root and systemd state. |
+| `grokbot-headless-rs logout` | Stops the user service and deletes local credentials and runtime discovery files. Identity and policy remain. Stop a foreground supervisor first. |
+
+```sh
+systemctl --user status grokbot-headless-rs --no-pager
+journalctl --user -b -u grokbot-headless-rs --no-pager
+journalctl --user -u grokbot-headless-rs -f
+systemctl --user restart grokbot-headless-rs
+systemctl --user stop grokbot-headless-rs
+```
+
+The supervisor writes a heartbeat every 20 seconds. It renews runtime
+credentials at half the shorter remaining lifetime or after 60 seconds,
+whichever comes first. Account tokens enter the refresh window five minutes
+before expiry. A failed renewal leaves the last complete descriptor in place.
+After a daemon exit, restart delays grow from 2 to 60 seconds. A stable
+minute resets the delay. Shutdown allows five seconds for the daemon to
+handle SIGTERM before forced termination.
+
+`status` uses the daemon's discovery file and checks its PID in `/proc`.
+A PID alone cannot prove remote connectivity. `serviceState` can be
+`unknown` if the systemd user manager is unavailable. For sign-in problems,
+stop the unit, run `login` again and repeat registration and the full check.
+
+**Before switching accounts**, run
+`systemctl --user disable --now grokbot-headless-rs` and then `logout`.
+The previous policy, including `always`, survives logout. Complete
+`policy ask` with the new account before enabling the unit again.
+
+## Policy and security
+
+| Policy | Effect |
+| --- | --- |
+| `ask` (default) | Request approval for local actions. Start here on a shared host. |
+| `never` | Reject local actions. |
+| `always` | Allow local actions without individual approval. |
+
+Change a policy with `grokbot-headless-rs policy never` (or `ask` or
+`always`) and then `systemctl --user restart grokbot-headless-rs`.
+A rejected backend permission change leaves local settings unchanged.
+
+**Commands and file operations run with the Linux user's permissions.** On a
+shared host, processes using the same UID can also read that user's files.
+Keep unrelated agents under separate accounts. Avoid passwordless sudo.
+The `always` policy can grant remote access to everything this user can
+access, including root privileges if configured.
+
+- `~/.config/grokbot-headless-rs/` holds `credentials.json`, `machine.json`
+  and an optional `environment` file.
+- `~/.local/share/grokbot-headless-rs/` holds `settings.json`, the daemon
+  credential descriptor, heartbeat and discovery files.
+- Credentials are plaintext for unattended startup. The controller creates
+  private directories (0700), writes files atomically (0600) and locks
+  concurrent account operations. Protect the home directory and backups.
+- Keep one-time links, credentials and authorization headers private. Inspect
+  diagnostics before sharing them and remove machine identifiers. The
+  supervisor discards child output and excludes server error bodies from logs.
+  Logout removes local files. Review active devices and sessions in the
+  account separately when decommissioning a host.
+
+## Custom paths and development
+
+For a nonstandard install, export the same variables in your CLI shell and
+set them in the unit's optional environment file. Use absolute paths. For
+example, put these two lines in `~/.config/grokbot-headless-rs/environment`
+with mode 0600, substitute the actual paths and restart the unit.
+
+```ini
+GROK_BOT_BINARY="/opt/Grok Bot/grok-bot"
+GROK_BOT_DAEMON_SCRIPT="/opt/Grok Bot/resources/app.asar/dist/local-exec-daemon/main.cjs"
+```
+
+The default archive is `resources/app.asar` beside the executable. Override
+the manifest with `GROK_BOT_PACKAGE_JSON`. Development runs may isolate
+state with `GROK_BOT_HEADLESS_CONFIG_DIR` and `SAND_DATA_ROOT`. If moving the
+config directory for the unit, also adjust its `ConditionPathExists` and
+`EnvironmentFile` paths.
+
+The reference uses `https://api2.cursor.sh` and `https://cursor.com`. The
+API and website overrides are `CURSOR_API_BASE_URL` and `CURSOR_WEBSITE_URL`
+(or higher-priority `SAND_BACKEND_URL` and `SAND_CURSOR_WEBSITE_URL`).
+**Use only trusted HTTPS endpoints.** The backend receives account
+credentials. HTTP, embedded credentials, URL queries, fragments and API
+redirects are rejected. Stored credentials are tied to the chosen backend.
+For development, `SAND_AUTH_CLIENT_ID` overrides the OAuth client ID and
+`SAND_CLIENT_APP_VERSION` overrides the advertised version. The local check
+always probes the installed version.
+
+## Updates
+
+After updating the official app or replacing the controller binary, run
+
+```sh
+systemctl --user daemon-reload
+grokbot-headless-rs check &&
+  systemctl --user restart grokbot-headless-rs &&
+  grokbot-headless-rs status
+```
+
+`testedVersion` means the exact version appears in the Node reference's
+compatibility list. Other versions are allowed if the structural checks
+succeed. The service skips startup without credentials or if the local
+check fails. An incompatible installation found during a restart causes
+exit 78, which suppresses further systemd restarts. Rejected authorization,
+missing protocol routes and invalid credential responses also require
+attention. Check the installed version, custom paths, account access and
+journal. Fix compatibility before starting again.
+
+## Tests and packaging
+
+The tests need Node.js 20+, OpenSSL and `script` from util-linux. They use
+a temporary home, a disposable TLS certificate, a fake backend bound to
+loopback, a fake systemctl and a fake daemon. They never need a Grok Bot
+installation, account or live service.
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test --locked
+```
+
+See the [release and submission guide](packaging/README.md) for the
+[AUR recipe](packaging/aur), [Omarchy recipe](packaging/omarchy/grokbot-headless-rs),
+checksum generation and pre-submission checks.
+
+## Uninstall
+
+```sh
+systemctl --user disable --now grokbot-headless-rs.service
+grokbot-headless-rs logout
+```
+
+For a package install, run `sudo pacman -R grokbot-headless-rs`. For a source
+install, remove `~/.local/bin/grokbot-headless-rs` and
+`~/.config/systemd/user/grokbot-headless-rs.service`. Then run
+`systemctl --user daemon-reload`. To purge identity, policy and residual
+state too, remove the two controller directories listed above. Only run
+`sudo loginctl disable-linger "$USER"` if no other service needs lingering.
+The official Grok Bot application remains installed.
+
+## License and affiliation
+
+This independent, unofficial project is licensed under [MIT](LICENSE).
+The protocol and lifecycle logic were ported from Andre Anjos's
+[andreanjos/grokbot-headless](https://github.com/andreanjos/grokbot-headless)
+under its [MIT license](https://github.com/andreanjos/grokbot-headless/blob/1e3e666cef9799627ed00cad6e08f540d916fd56/LICENSE).
+It is unaffiliated with xAI, Cursor and Anysphere. Grok Bot and related
+names belong to their respective owners. Use the official app and service
+under their applicable terms.
