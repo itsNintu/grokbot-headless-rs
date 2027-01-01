@@ -31,7 +31,16 @@ jobs:
           XDG_RUNTIME_DIR="$(mktemp -d)" systemd-analyze --user verify grokbot-headless-rs.service
 
   musl:
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+          - arch: aarch64
+            runner: ubuntu-26.04-arm
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: ${{ matrix.arch }}-unknown-linux-musl
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -40,19 +49,32 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y binutils musl-tools openssl util-linux
-          rustup toolchain install stable --profile minimal --target x86_64-unknown-linux-musl
+          rustup toolchain install stable --profile minimal --target "$TARGET"
       - name: Build and exercise the static release binary
         shell: bash
         run: |
-          cargo +stable build --release --locked --target x86_64-unknown-linux-musl
-          binary="$PWD/target/x86_64-unknown-linux-musl/release/grokbot-headless-rs"
+          cargo +stable build --release --locked --target "$TARGET"
+          binary="$PWD/target/$TARGET/release/grokbot-headless-rs"
           headers=$(readelf --wide --program-headers --dynamic "$binary")
           if grep -E 'INTERP|NEEDED' <<< "$headers"; then
             echo "The musl binary requires a dynamic loader or shared library" >&2
             exit 1
           fi
-          stat -c 'Static x86_64 musl binary size is %s bytes' "$binary" | tee -a "$GITHUB_STEP_SUMMARY"
+          stat -c "Static $TARGET binary size is %s bytes" "$binary" | tee -a "$GITHUB_STEP_SUMMARY"
           node tests/fixtures/lifecycle.mjs "$binary"
+      - name: Pack the tested binary for release
+        run: |
+          name="grokbot-headless-rs-$TARGET"
+          mkdir "$name"
+          cp "target/$TARGET/release/grokbot-headless-rs" grokbot-headless-rs.service LICENSE "$name"
+          tar --owner=0 --group=0 --numeric-owner --sort=name --mtime="@$(git log -1 --format=%ct)" \
+            -czf "$name.tar.gz" "$name"
+          sha256sum "$name.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.arch }}
+          path: grokbot-headless-rs-*.tar.gz
+          if-no-files-found: error
 
   package:
     runs-on: ubuntu-latest
@@ -89,3 +111,35 @@ jobs:
             bsdtar -tf grokbot-headless-rs-[0-9]*.pkg.tar.zst "$path"
           done
           BUILD
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v') && !github.event.repository.fork
+    needs: [test, musl, package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Check that the binary reports the tag's version
+        run: |
+          tar -xzf dist/grokbot-headless-rs-x86_64-unknown-linux-musl.tar.gz
+          grokbot-headless-rs-x86_64-unknown-linux-musl/grokbot-headless-rs --version |
+            diff - <(echo "grokbot-headless-rs ${TAG#v}")
+      - name: Publish the binaries with the tag's message as release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum grokbot-headless-rs-{aarch64,x86_64}-unknown-linux-musl.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+          gh release create "$TAG" ./* --verify-tag --prerelease=${{ contains(github.ref_name, '-') }} \
+            --title "$(git tag -l "$TAG" --format='%(contents:subject)')" \
+            --notes "$(git tag -l "$TAG" --format='%(contents:body)')"

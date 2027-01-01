@@ -1,5 +1,7 @@
 # grokbot-headless-rs
 
+[![CI](https://github.com/itsNintu/grokbot-headless-rs/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/itsNintu/grokbot-headless-rs/actions/workflows/ci.yml?query=branch%3Amain)
+
 Run the official Grok Bot local-computer daemon at boot on a Linux host with no
 display or desktop session. A native Rust supervisor handles browser sign-in,
 machine registration, credential renewal and process restarts. It starts the
@@ -7,14 +9,16 @@ installed daemon in Electron's Node mode and sends it
 its bootstrap over Node IPC. No Electron window, renderer, X11, Wayland, Xvfb
 or separately installed Node.js runtime is needed for operation.
 
-**Compatibility is experimental.** This uses an internal protocol. The
-[MIT-licensed Node reference](https://github.com/andreanjos/grokbot-headless/tree/1e3e666cef9799627ed00cad6e08f540d916fd56)
-reports testing Grok Bot **0.30.0**. The Rust implementation has been tested
-with a loopback HTTPS server and a fake daemon using real Node IPC.
-On x86_64 Linux, the official **1.15.1** daemon started, published its PID
-and stopped in an offline test with system Electron **43.8.9**. Live account
-access and reconnect after reboot still need verification. Local checks cannot
-detect changes in the remote protocol.
+**Compatibility is experimental.** The daemon's protocol is internal to Grok
+Bot, so an app update can break it. Local checks cannot detect changes in the
+remote protocol. Release 0.1.0 has been tested with these versions on x86_64.
+
+| Grok Bot | Electron | Result |
+| --- | --- | --- |
+| 1.15.1 | 43.8.9 | **Live.** An Omarchy machine running the Arch package signed in, showed as online in the Grok Bot app and reconnected by itself after a reboot. |
+| 1.17.1 | 44.11.2 and 45.8.3 | **Offline only.** The release binary passes the local check, and starts and stops the daemon cleanly. Sign-in hasn't been tested with this version. |
+
+On aarch64, only the automated tests have run. They use a fake daemon.
 
 ## Requirements
 
@@ -23,41 +27,86 @@ detect changes in the remote protocol.
 - The official Grok Bot Linux app, normally in `/opt/Grok Bot`. Omarchy's
   [grok-bot package](https://github.com/omacom/omarchy-pkgs/tree/master/pkgbuilds/grok-bot)
   installs it there. The supervisor contains no proprietary app code.
-- An Electron runtime with Node mode and ASAR support. Grok Bot 1.15.1's
-  launcher tries to start a desktop even with `ELECTRON_RUN_AS_NODE=1`.
-  On Arch, use an installed versioned Electron or install `electron`.
-  The supervisor reads the official archive in place.
+- An Electron runtime with Node mode and ASAR support. The app's own launcher
+  doesn't work, because it tries to start a desktop even with
+  `ELECTRON_RUN_AS_NODE=1`. On Arch, use an installed versioned Electron or
+  install `electron`. Where that package isn't available, unzip an
+  [official Electron release](https://github.com/electron/electron/releases)
+  and [set `GROK_BOT_RUNTIME`](#custom-paths-and-development) to its `electron`
+  file. The supervisor reads the official archive in place.
 - A Grok Bot account with local-computer access and a browser on any device.
 - An up-to-date system CA certificate store for HTTPS. The CLI uses Rustls.
 
+On x86_64 Omarchy, `sudo pacman -S grok-bot electron` installs both the app and
+Electron. Arch Linux ARM has no `electron` package.
+
 The binary, package and user unit are all named `grokbot-headless-rs`. This
-keeps them separate from the reference's `grok-bot-headless` command and
-state. Stop any existing controller before setting this one up.
+keeps them separate from the `grok-bot-headless` command and state of the
+[Node reference](https://github.com/andreanjos/grokbot-headless/tree/1e3e666cef9799627ed00cad6e08f540d916fd56)
+that this project was ported from. Stop any existing controller before setting
+this one up.
 
 ## Install
 
-### Arch and Omarchy packages
+Choose **one** of these methods.
 
-The recipes are staged for submission. Until published, use the source
-instructions below. Once available, choose **one** installation method.
+### Release binary
 
-| Source | Command |
-| --- | --- |
-| Omarchy repository | `sudo pacman -S grok-bot electron grokbot-headless-rs` |
-| AUR | `yay -S grokbot-headless-rs` or `paru -S grokbot-headless-rs` |
+Each [release](https://github.com/itsNintu/grokbot-headless-rs/releases/latest)
+has static Linux binaries for x86_64 and aarch64. As the service user, download
+the one for your CPU and check it against `SHA256SUMS`.
 
-The AUR package lists `grok-bot` as an optional dependency so a separate
-official installation works too. Install the app before the local check.
+```sh
+target=$(uname -m)-unknown-linux-musl
+url=https://github.com/itsNintu/grokbot-headless-rs/releases/latest/download
+curl -fLO "$url/grokbot-headless-rs-$target.tar.gz"
+curl -fLO "$url/SHA256SUMS"
+grep "$target" SHA256SUMS | sha256sum --check &&
+  tar -xzf "grokbot-headless-rs-$target.tar.gz" &&
+  cd "grokbot-headless-rs-$target" &&
+  binary=grokbot-headless-rs
+```
+
+In the same shell, install the binary and the per-user unit.
+
+```sh
+install -Dm755 "$binary" "$HOME/.local/bin/grokbot-headless-rs" &&
+  install -d "$HOME/.config/systemd/user" &&
+  sed 's|/usr/bin/grokbot-headless-rs|%h/.local/bin/grokbot-headless-rs|g' \
+    grokbot-headless-rs.service > "$HOME/.config/systemd/user/grokbot-headless-rs.service" &&
+  export PATH="$HOME/.local/bin:$PATH" &&
+  systemctl --user daemon-reload
+```
+
+Keep `~/.local/bin` on your shell's PATH for future CLI use. If switching to
+the package later, remove the per-user binary and unit first to avoid
+shadowing the packaged files.
+
+### Arch and Omarchy package
+
+The Omarchy package is [waiting for review](https://github.com/omacom/omarchy-pkgs/pull/7441),
+so `pacman` can't download it yet. There is no AUR package. Until the Omarchy
+package is merged, build it from this repository as a user with sudo access.
+
+```sh
+sudo pacman -S --needed base-devel git
+git clone https://github.com/itsNintu/grokbot-headless-rs.git
+cd grokbot-headless-rs/packaging/omarchy/grokbot-headless-rs
+makepkg -si
+```
+
 The package provides `/usr/bin/grokbot-headless-rs` and
 `/usr/lib/systemd/user/grokbot-headless-rs.service`. Enable it for the
-intended Linux user after sign-in. No other account is enrolled.
+intended Linux user after sign-in. No other account is enrolled. The app is an
+optional dependency, so a separate official installation works too.
 
 ### From source
 
 Use current stable Rust, a C toolchain and Git. On Arch, install
 `base-devel git ca-certificates` and choose either `rustup` for cross-target
-builds or the distribution's `rust` package for a native build. As the service
-user, clone the repository and choose one build below.
+builds or the distribution's `rust` package for a native build. On Debian or
+Ubuntu, install `build-essential git` and [rustup](https://rustup.rs). As the
+service user, clone the repository and choose one build below.
 
 ```sh
 git clone https://github.com/itsNintu/grokbot-headless-rs.git
@@ -81,21 +130,8 @@ cargo build --release --locked
 binary=target/release/grokbot-headless-rs
 ```
 
-**Install either build.** In the same shell, install the binary and the
-per-user unit.
-
-```sh
-install -Dm755 "$binary" "$HOME/.local/bin/grokbot-headless-rs"
-install -d "$HOME/.config/systemd/user"
-sed 's|/usr/bin/grokbot-headless-rs|%h/.local/bin/grokbot-headless-rs|g' \
-  grokbot-headless-rs.service > "$HOME/.config/systemd/user/grokbot-headless-rs.service"
-export PATH="$HOME/.local/bin:$PATH"
-systemctl --user daemon-reload
-```
-
-Keep `~/.local/bin` on your shell's PATH for future CLI use. If switching to
-the package later, remove the per-user binary and unit first to avoid
-shadowing the packaged files.
+**Install either build.** In the same shell, run the install commands from
+[Release binary](#release-binary).
 
 ## First sign-in and boot
 
@@ -216,9 +252,12 @@ keeping the archive location unchanged. Use the actual executable, since
 desktop wrappers can inject flags before the daemon script.
 
 For a nonstandard install, export the same variables in your CLI shell and
-set them in the unit's optional environment file. Use absolute paths. For
-example, put these lines in `~/.config/grokbot-headless-rs/environment`
-with mode 0600, substitute the actual paths and restart the unit.
+set them in the unit's optional environment file. Use absolute paths. If you
+haven't signed in yet, first create the directory with
+`install -d -m 700 ~/.config/grokbot-headless-rs`. The CLI refuses a directory
+that other users can write to. For example, put these lines in
+`~/.config/grokbot-headless-rs/environment` with mode 0600, substitute the
+actual paths and restart the unit.
 
 ```ini
 GROK_BOT_BINARY="/opt/Grok Bot/grok-bot"
@@ -232,7 +271,7 @@ state with `GROK_BOT_HEADLESS_CONFIG_DIR` and `SAND_DATA_ROOT`. If moving the
 config directory for the unit, also adjust its `ConditionPathExists` and
 `EnvironmentFile` paths.
 
-The reference uses `https://api2.cursor.sh` and `https://cursor.com`. The
+The Node reference uses `https://api2.cursor.sh` and `https://cursor.com`. The
 API and website overrides are `CURSOR_API_BASE_URL` and `CURSOR_WEBSITE_URL`
 (or higher-priority `SAND_BACKEND_URL` and `SAND_CURSOR_WEBSITE_URL`).
 **Use only trusted HTTPS endpoints.** The backend receives account
@@ -253,14 +292,16 @@ grokbot-headless-rs check &&
   grokbot-headless-rs status
 ```
 
-`testedVersion` means the exact version appears in the Node reference's
-compatibility list. Other versions are allowed if the structural checks
-succeed. The service skips startup without credentials or if the local
-check fails. An incompatible installation found during a restart causes
-exit 78, which suppresses further systemd restarts. Rejected authorization,
-missing protocol routes and invalid credential responses also require
-attention. Check the installed version, custom paths, account access and
-journal. Fix compatibility before starting again.
+`testedVersion` is `true` only for 0.30.0, the version that the Node reference
+reports testing. It is `false` for 1.15.1 and 1.17.1 too. Other versions are
+allowed if the structural checks succeed.
+
+The service skips startup without credentials or if the local check fails. An
+incompatible installation found during a restart causes exit 78, which
+suppresses further systemd restarts. Rejected authorization, missing protocol
+routes and invalid credential responses also require attention. Check the
+installed version, custom paths, account access and journal. Fix compatibility
+before starting again.
 
 ## Tests and resource usage
 
@@ -332,8 +373,8 @@ systemctl --user disable --now grokbot-headless-rs.service
 grokbot-headless-rs logout
 ```
 
-For a package install, run `sudo pacman -R grokbot-headless-rs`. For a source
-install, remove `~/.local/bin/grokbot-headless-rs` and
+For a package install, run `sudo pacman -R grokbot-headless-rs`. For a release
+binary or source install, remove `~/.local/bin/grokbot-headless-rs` and
 `~/.config/systemd/user/grokbot-headless-rs.service`. Then run
 `systemctl --user daemon-reload`. To purge identity, policy and residual
 state too, remove the two controller directories listed above. Only run

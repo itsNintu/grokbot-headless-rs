@@ -8,8 +8,9 @@ ships the application at the default location.
 
 Arch packages use the distribution's native Rust target on x86_64 and aarch64.
 The CLI uses the system CA store. OpenSSL creates a disposable certificate
-during tests. CI also builds a static x86_64 musl executable, checks its ELF
-headers, reports its size and exercises that binary against the local fixtures.
+during tests. CI also builds static musl executables for x86_64 and aarch64,
+checks their ELF headers, reports their sizes and exercises each binary against
+the local fixtures.
 
 ## Stage a candidate before tagging
 
@@ -45,6 +46,17 @@ the commit changes, including after a squash or merge. Review the
    git tag -a v0.1.0 -F packaging/v0.1.0.md
    git push origin refs/tags/v0.1.0
    ```
+
+   Pushing a later `v*` tag also publishes its GitHub release. Once every CI
+   job passes on the tag, the `release` job attaches both static binaries and
+   `SHA256SUMS`. It fails if the tag differs from the version in `Cargo.toml`.
+   A tag with a hyphen, such as `v0.2.0-rc.1`, becomes a prerelease.
+
+   The first line of the tag's message becomes the release title. Leave a blank
+   line after it. The rest becomes the notes. GitHub keeps line breaks in notes,
+   so write each paragraph and list item on one line. If the notes have headings,
+   add `--cleanup=whitespace` to `git tag`. Without it, Git drops every line that
+   starts with `#`.
 
 4. On Arch, build from the tag in a fresh directory as a normal user.
    **Verify the staged checksum against the public tag** before submission.
