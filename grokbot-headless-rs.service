@@ -1,0 +1,20 @@
+[Unit]
+Description=Headless supervisor for the Grok Bot local-computer daemon
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=%h/.config/grokbot-headless-rs/credentials.json
+
+[Service]
+Type=simple
+UMask=0077
+EnvironmentFile=-%h/.config/grokbot-headless-rs/environment
+ExecCondition=/usr/bin/grokbot-headless-rs check --local
+ExecStart=/usr/bin/grokbot-headless-rs run
+Restart=on-failure
+RestartPreventExitStatus=78
+RestartSec=5s
+TimeoutStopSec=15s
+KillMode=mixed
+
+[Install]
+WantedBy=default.target
