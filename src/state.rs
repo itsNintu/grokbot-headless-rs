@@ -237,8 +237,17 @@ pub fn remove(path: &Path) -> Result<()> {
     }
 }
 
-pub fn alive(pid: u32) -> bool {
-    Path::new("/proc").join(pid.to_string()).exists()
+pub fn daemon_alive(pid: Option<u32>, script: &Path) -> Result<bool> {
+    let Some(pid) = pid else { return Ok(false) };
+    // A stale discovery file can point to an unrelated process after reboot.
+    // Match the script passed to app::spawn. Zombies have an empty cmdline.
+    match fs::read(format!("/proc/{pid}/cmdline")) {
+        Ok(args) => {
+            Ok(args.split(|b| *b == 0).nth(1) == Some(script.as_os_str().as_encoded_bytes()))
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err).context("cannot verify the discovered daemon process"),
+    }
 }
 
 #[cfg(test)]

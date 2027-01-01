@@ -3,16 +3,18 @@
 Run the official Grok Bot local-computer daemon at boot on a Linux host with no
 display or desktop session. A native Rust supervisor handles browser sign-in,
 machine registration, credential renewal and process restarts. It starts the
-installed app in Node mode with `ELECTRON_RUN_AS_NODE=1` and sends the daemon
+installed daemon in Electron's Node mode and sends it
 its bootstrap over Node IPC. No Electron window, renderer, X11, Wayland, Xvfb
 or separately installed Node.js runtime is needed for operation.
 
 **Compatibility is experimental.** This uses an internal protocol. The
 [MIT-licensed Node reference](https://github.com/andreanjos/grokbot-headless/tree/1e3e666cef9799627ed00cad6e08f540d916fd56)
 reports testing Grok Bot **0.30.0**. The Rust implementation has been tested
-with a loopback HTTPS server and a fake daemon using real Node IPC. It still
-needs verification with the official app and a live account. Newer versions
-can pass local checks while changing the remote protocol or startup behavior.
+with a loopback HTTPS server and a fake daemon using real Node IPC.
+On x86_64 Linux, the official **1.15.1** daemon started, published its PID
+and stopped in an offline test with system Electron **43.8.9**. Live account
+access and reconnect after reboot still need verification. Local checks cannot
+detect changes in the remote protocol.
 
 ## Requirements
 
@@ -21,6 +23,10 @@ can pass local checks while changing the remote protocol or startup behavior.
 - The official Grok Bot Linux app, normally in `/opt/Grok Bot`. Omarchy's
   [grok-bot package](https://github.com/omacom/omarchy-pkgs/tree/master/pkgbuilds/grok-bot)
   installs it there. The supervisor contains no proprietary app code.
+- An Electron runtime with Node mode and ASAR support. Grok Bot 1.15.1's
+  launcher tries to start a desktop even with `ELECTRON_RUN_AS_NODE=1`.
+  On Arch, use an installed versioned Electron or install `electron`.
+  The supervisor reads the official archive in place.
 - A Grok Bot account with local-computer access and a browser on any device.
 - An up-to-date system CA certificate store for HTTPS. The CLI uses Rustls.
 
@@ -37,7 +43,7 @@ instructions below. Once available, choose **one** installation method.
 
 | Source | Command |
 | --- | --- |
-| Omarchy repository | `sudo pacman -S grok-bot grokbot-headless-rs` |
+| Omarchy repository | `sudo pacman -S grok-bot electron grokbot-headless-rs` |
 | AUR | `yay -S grokbot-headless-rs` or `paru -S grokbot-headless-rs` |
 
 The AUR package lists `grok-bot` as an optional dependency so a separate
@@ -157,8 +163,9 @@ After a daemon exit, restart delays grow from 2 to 60 seconds. A stable
 minute resets the delay. Shutdown allows five seconds for the daemon to
 handle SIGTERM before forced termination.
 
-`status` uses the daemon's discovery file and checks its PID in `/proc`.
-A PID alone cannot prove remote connectivity. `serviceState` can be
+`status` checks the discovered PID's script argument in `/proc` to reject
+stale records after PID reuse. Confirm the computer shows **Connected** in
+Grok Bot separately. `serviceState` can be
 `unknown` if the systemd user manager is unavailable. For sign-in problems,
 stop the unit, run `login` again and repeat registration and the full check.
 
@@ -200,13 +207,22 @@ access, including root privileges if configured.
 
 ## Custom paths and development
 
+With default paths the supervisor selects the highest installed
+`/usr/lib/electron<major>/electron`, falling back to the app's own binary
+for older packages. `check --local` reports the selected `runtime`. Setting
+`GROK_BOT_BINARY` explicitly selects that launcher and locates its archive.
+`GROK_BOT_RUNTIME` takes precedence for probing and running the daemon while
+keeping the archive location unchanged. Use the actual executable, since
+desktop wrappers can inject flags before the daemon script.
+
 For a nonstandard install, export the same variables in your CLI shell and
 set them in the unit's optional environment file. Use absolute paths. For
-example, put these two lines in `~/.config/grokbot-headless-rs/environment`
+example, put these lines in `~/.config/grokbot-headless-rs/environment`
 with mode 0600, substitute the actual paths and restart the unit.
 
 ```ini
 GROK_BOT_BINARY="/opt/Grok Bot/grok-bot"
+GROK_BOT_RUNTIME="/usr/lib/electron43/electron"
 GROK_BOT_DAEMON_SCRIPT="/opt/Grok Bot/resources/app.asar/dist/local-exec-daemon/main.cjs"
 ```
 
@@ -248,7 +264,7 @@ journal. Fix compatibility before starting again.
 
 ## Tests and resource usage
 
-The tests need Node.js 20+, OpenSSL and `script` from util-linux. They use
+The default tests need Node.js 20+, OpenSSL and `script` from util-linux. They use
 a temporary home, a disposable TLS certificate, a fake backend bound to
 loopback, a fake systemctl and a fake daemon. They never need a Grok Bot
 installation, account or live service.
@@ -257,6 +273,26 @@ installation, account or live service.
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test --locked
+```
+
+An opt-in smoke test starts the installed daemon, verifies discovery and
+stops it without signing in. Run the test binary in a temporary home with
+network access restricted to Unix sockets. This example needs Bash, jq and
+a systemd user manager with namespace support.
+
+```sh
+(
+  set -eo pipefail
+  dir=$(mktemp -d)
+  trap 'rm -rf "$dir"' EXIT
+  testbin=$(cargo test --locked --bin grokbot-headless-rs --no-run --message-format=json |
+    jq -r 'select(.executable != null) | .executable')
+  install -m755 "$testbin" "$dir/test"
+  systemd-run --user --pipe --wait --collect -p RuntimeMaxSec=40s \
+    -p RestrictAddressFamilies=AF_UNIX -p ProtectHome=tmpfs -p NoNewPrivileges=yes \
+    -p "WorkingDirectory=$dir" /usr/bin/env -i HOME="$dir" PATH=/usr/bin \
+    "$dir/test" --ignored --exact app::tests::installed_daemon_startup
+)
 ```
 
 The release profile optimizes for size with full LTO, one code generation
@@ -280,11 +316,10 @@ a temporary CA and loopback networking, so production memory and CPU vary.
 
 ## Packaging
 
-After tagging the tested release, copy `packaging/aur/PKGBUILD` to a fresh
-directory on Arch. Run `updpkgsums`, `makepkg --printsrcinfo > .SRCINFO` and
-`makepkg --cleanbuild --syncdeps` there. Use the checksummed PKGBUILD for
-both submission copies. The Omarchy recipe also needs its upstream watch
-and the generated entry in `release/owners.json`.
+Run `packaging/stage-aur.sh /path/to/new-directory` on Arch to generate a
+checksummed PKGBUILD and .SRCINFO for the current commit. Verify them against
+the release tag before submission. The Omarchy recipe also needs its upstream
+watch and the generated entry in `release/owners.json`.
 
 See the [release and submission guide](packaging/README.md) for the
 [AUR recipe](packaging/aur), [Omarchy recipe](packaging/omarchy/grokbot-headless-rs),

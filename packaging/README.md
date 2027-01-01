@@ -11,6 +11,24 @@ The CLI uses the system CA store. OpenSSL creates a disposable certificate
 during tests. CI also builds a static x86_64 musl executable, checks its ELF
 headers, reports its size and exercises that binary against the local fixtures.
 
+## Stage a candidate before tagging
+
+From the project root on Arch, use a new directory outside the checkout.
+The script reads the committed recipe and computes makepkg's Git archive
+SHA-256 for `HEAD`. It writes only `PKGBUILD` and `.SRCINFO` and creates no
+Git refs. The in-tree templates use `SKIP` because committing the checksum
+would itself change the archive. Never submit the templates directly.
+
+```sh
+candidate=$(mktemp -d)
+packaging/stage-aur.sh "$candidate/aur"
+```
+
+CI checks this digest against makepkg using the same commit in a disposable
+source mirror, then builds and tests the package. Regenerate the pair whenever
+the commit changes, including after a squash or merge. Review the
+[v0.1.0 tag notes](v0.1.0.md) and confirm the maintainer contact before release.
+
 ## Prepare a release
 
 1. In a clean checkout, run `git switch main && git pull --ff-only`.
@@ -24,25 +42,22 @@ headers, reports its size and exercises that binary against the local fixtures.
    confirming that `HEAD` is the tested revision, run
 
    ```sh
-   git tag -a v0.1.0 -m "grokbot-headless-rs 0.1.0"
+   git tag -a v0.1.0 -F packaging/v0.1.0.md
    git push origin refs/tags/v0.1.0
    ```
 
 4. On Arch, build from the tag in a fresh directory as a normal user.
-   The in-tree recipes use `SKIP` for the as-yet-unpublished tag. CI substitutes
-   the proposed commit in a disposable Git mirror. **Generate and verify the
-   actual checksum in the submission copies** once the tag is available.
+   **Verify the staged checksum against the public tag** before submission.
 
    ```sh
-   sudo pacman -S --needed base-devel git rust pacman-contrib namcap
+   sudo pacman -S --needed base-devel git rust namcap
    project=$PWD
-   work=$(mktemp -d)
+   work=$(mktemp -d)/release
+   packaging/stage-aur.sh "$work"
    cd "$work"
-   cp "$project/packaging/aur/PKGBUILD" .
-   updpkgsums
-   grep -E "^sha256sums=\('[0-9a-f]{64}'\)" PKGBUILD
+   makepkg --verifysource
    test "$(git -C grokbot-headless-rs rev-parse 'v0.1.0^{commit}')" = "$(git -C "$project" rev-parse HEAD)"
-   makepkg --printsrcinfo > .SRCINFO
+   makepkg --printsrcinfo | diff -u .SRCINFO -
    makepkg --cleanbuild --syncdeps
    namcap PKGBUILD grokbot-headless-rs-[0-9]*.pkg.tar.zst
    sudo pacman -U grokbot-headless-rs-[0-9]*.pkg.tar.zst

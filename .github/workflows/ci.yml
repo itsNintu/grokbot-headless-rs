@@ -75,9 +75,14 @@ jobs:
           cmp PKGBUILD ../omarchy/grokbot-headless-rs/PKGBUILD
           makepkg --printsrcinfo | diff -u .SRCINFO -
           # Use makepkg's source cache so a PR needs no published tag.
+          project=$(git rev-parse --show-toplevel)
+          commit=$(git rev-parse HEAD)
+          ../stage-aur.sh /home/builder/candidate
+          cd /home/builder/candidate
           version=$(sed -n 's/^pkgver=//p' PKGBUILD)
-          git clone --mirror ../.. grokbot-headless-rs
-          git -C grokbot-headless-rs tag -f "v$version" "$(git rev-parse HEAD)"
+          git clone --mirror "$project" grokbot-headless-rs
+          git -C grokbot-headless-rs tag -f "v$version" "$commit"
+          makepkg --holdver --geninteg | diff -u <(grep '^sha256sums=' PKGBUILD) -
           makepkg --holdver --noconfirm
           for path in usr/bin/grokbot-headless-rs usr/lib/systemd/user/grokbot-headless-rs.service \
                       usr/share/{licenses/grokbot-headless-rs/LICENSE,doc/grokbot-headless-rs/README.md}; do

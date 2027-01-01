@@ -88,7 +88,7 @@ async fn status(config: &Config, state: &State) -> Result<Value> {
         "label": machine.as_ref().map(|m| m.label.clone()).unwrap_or(state::hostname()?),
         "machineId": machine.as_ref().map(|m| &m.machine_id),
         "daemonPid": pid,
-        "daemonAlive": pid.is_some_and(state::alive),
+        "daemonAlive": state::daemon_alive(pid, &config.script)?,
         "localToolPermission": settings.policy,
         "credentialExpiresAtMs": computer_expiry.or(daemon_expiry),
         "daemonCredentialExpiresAtMs": daemon_expiry,
@@ -97,13 +97,13 @@ async fn status(config: &Config, state: &State) -> Result<Value> {
     }))
 }
 
-async fn logout(state: &State) -> Result<()> {
+async fn logout(config: &Config, state: &State) -> Result<()> {
     // A direct run or absent user manager may not be visible to systemctl.
     systemctl("stop", 20).await;
     let _supervisor = state.lock_supervisor()?;
     let _account = state.lock_account()?;
     ensure!(
-        !state.daemon_pid()?.is_some_and(state::alive),
+        !state::daemon_alive(state.daemon_pid()?, &config.script)?,
         "daemon is still active, stop it before logout"
     );
     for file in [
@@ -137,6 +137,7 @@ async fn execute(action: Action) -> Result<()> {
                 "installedVersion": installed,
                 "testedVersion": installed == REFERENCE_VERSION,
                 "daemonEntryPoint": "verified",
+                "runtime": config.runtime,
                 "authentication": if local { "skipped" } else { "verified" },
             });
             println!("{report:#}");
@@ -150,7 +151,7 @@ async fn execute(action: Action) -> Result<()> {
                 "Local and backend execution policy set to {policy}. Restart the service to apply it."
             );
         }
-        Action::Logout => logout(&state).await?,
+        Action::Logout => logout(&config, &state).await?,
     }
     Ok(())
 }

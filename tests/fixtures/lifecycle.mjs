@@ -184,7 +184,15 @@ async function exercise(api, cert) {
     return stdout;
   }
 
+  // Newer launchers cannot run Node. Select a separate runtime without
+  // moving the archive or changing where the daemon reads its manifest.
+  assert.equal(JSON.parse(await run(['check', '--local'])).runtime, app);
+  rmSync(app);
+  writeFileSync(app, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  await run(['check', '--local'], { fail: true });
+  env.GROK_BOT_RUNTIME = process.execPath;
   const local = JSON.parse(await run(['check', '--local']));
+  assert.equal(local.runtime, process.execPath);
   assert.equal(local.compatible, true);
   assert.equal(local.installedVersion, '0.30.0');
   assert.equal(local.testedVersion, true);
@@ -343,6 +351,9 @@ async function exercise(api, cert) {
     await update.exit;
   }
 
+  // A previous boot's discovery record can refer to an unrelated live PID.
+  writeFileSync(discovery, JSON.stringify({ pid: process.pid }));
+  assert.equal(JSON.parse(await run(['status'])).daemonAlive, false);
   await run(['logout']);
   for (const file of [credentials, descriptor, discovery, heartbeat]) assert.ok(!existsSync(file));
   assert.equal(json(machine).machineId, machineId);

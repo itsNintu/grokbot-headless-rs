@@ -8,13 +8,15 @@ arch=('x86_64' 'aarch64')
 url='https://github.com/itsNintu/grokbot-headless-rs'
 license=('MIT')
 depends=('ca-certificates' 'glibc' 'libgcc' 'systemd')
-optdepends=('grok-bot: provides the official application and daemon required to run the service')
+optdepends=(
+  'grok-bot: provides the official application and daemon required to run the service'
+  'electron: runs the daemon when the app lacks Node mode (a versioned Electron also works)'
+)
 makedepends=('cargo' 'git')
 checkdepends=('nodejs' 'openssl' 'util-linux')
 # Cargo controls Rust LTO and stripping. Avoid GCC LTO on bundled C objects.
 options=('!debug' '!lto')
 source=("$pkgname::git+$url.git#tag=v$pkgver")
-# Generate the checksum with updpkgsums once the release tag is public.
 sha256sums=('SKIP')
 
 prepare() {

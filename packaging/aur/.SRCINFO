@@ -16,6 +16,7 @@ pkgbase = grokbot-headless-rs
 	depends = libgcc
 	depends = systemd
 	optdepends = grok-bot: provides the official application and daemon required to run the service
+	optdepends = electron: runs the daemon when the app lacks Node mode (a versioned Electron also works)
 	options = !debug
 	options = !lto
 	source = grokbot-headless-rs::git+https://github.com/itsNintu/grokbot-headless-rs.git#tag=v0.1.0

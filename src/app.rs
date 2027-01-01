@@ -1,4 +1,4 @@
-//! Probe and start the installed app using its own ASAR-aware Node runtime.
+//! Probe and start the installed daemon with the same ASAR-aware Node runtime.
 
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
@@ -17,10 +17,11 @@ use tokio::time::timeout;
 use crate::config::Config;
 
 fn app(config: &Config) -> Command {
-    let mut command = Command::new(&config.binary);
+    let mut command = Command::new(&config.runtime);
     // Never forward untrusted app diagnostics or daemon output to the journal.
     command
         .env("ELECTRON_RUN_AS_NODE", "1")
+        .env_remove("ELECTRON_NO_ASAR")
         .env_remove("DISPLAY")
         .env_remove("WAYLAND_DISPLAY")
         .env_remove("NODE_OPTIONS")
@@ -40,13 +41,16 @@ fn container(path: &Path) -> &Path {
         .unwrap_or(path)
 }
 
-async fn probe(config: &Config, code: &str, path: &Path) -> Result<Vec<u8>> {
+async fn probe(config: &Config) -> Result<Vec<u8>> {
+    const PROBE: &str = "require.resolve(process.argv[1]); \
+                         process.stdout.write(require(process.argv[2]).version)";
     let mut child = app(config)
-        .args(["-e", code])
-        .arg(path)
+        .args(["-e", PROBE])
+        .arg(&config.script)
+        .arg(&config.package_json)
         .stdout(Stdio::piped())
         .spawn()
-        .context("cannot launch the Grok Bot application in Node mode")?;
+        .context("cannot launch the Grok Bot runtime in Node mode")?;
     let mut output = Vec::new();
     child
         .stdout
@@ -62,32 +66,25 @@ async fn probe(config: &Config, code: &str, path: &Path) -> Result<Vec<u8>> {
 
 async fn check_installation(config: &Config) -> Result<String> {
     let binary = config
-        .binary
+        .runtime
         .metadata()
-        .context("cannot access the Grok Bot binary")?;
+        .context("cannot access the runtime, install Electron or set GROK_BOT_RUNTIME")?;
     ensure!(
         binary.is_file() && binary.permissions().mode() & 0o111 != 0,
-        "Grok Bot binary is not executable"
+        "Grok Bot runtime is not executable"
     );
     container(&config.script)
         .metadata()
         .context("cannot access the Grok Bot daemon archive or script")?;
 
-    probe(config, "require.resolve(process.argv[1])", &config.script)
-        .await
-        .context("cannot resolve the Grok Bot daemon entry point")?;
-    let output = probe(
-        config,
-        "process.stdout.write(require(process.argv[1]).version)",
-        &config.package_json,
-    )
-    .await
-    .context("cannot read the installed Grok Bot version")?;
+    let output = probe(config).await.context(
+        "cannot resolve the daemon or read the app version, check the installation and GROK_BOT_RUNTIME",
+    )?;
     let version = std::str::from_utf8(&output)
         .ok()
         .map(str::trim)
         .filter(|value| semver::Version::parse(value).is_ok())
-        .context("invalid installed Grok Bot version")?;
+        .context("invalid installed Grok Bot version, check the runtime's Node mode")?;
     Ok(version.to_owned())
 }
 
@@ -189,6 +186,36 @@ impl Daemon {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(flavor = "current_thread")]
+    #[ignore = "requires the installed Grok Bot app and an isolated test home"]
+    async fn installed_daemon_startup() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut config = Config::load()?;
+        config.data_root = root.path().to_path_buf();
+        let state = crate::state::State::new(&config);
+        let version = check(&config).await?;
+        state.heartbeat()?;
+        let mut daemon = spawn(&config, &version, &uuid::Uuid::new_v4().to_string())?;
+        let pid = daemon.pid().context("missing daemon PID")?;
+        let discovered = async {
+            while state.daemon_pid()? != Some(pid) {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            ensure!(
+                crate::state::daemon_alive(Some(pid), &config.script)?,
+                "unexpected daemon process"
+            );
+            Ok(())
+        };
+        let result = tokio::select! {
+            status = daemon.wait() => anyhow::bail!("daemon exited before discovery: {}", status?),
+            ready = timeout(Duration::from_secs(10), discovered) =>
+                ready.context("timed out waiting for the installed daemon")?,
+        };
+        daemon.stop().await?;
+        result
+    }
 
     #[test]
     fn finds_the_archive_on_disk_or_accepts_an_unpacked_script() {
