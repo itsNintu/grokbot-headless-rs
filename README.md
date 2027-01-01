@@ -22,7 +22,7 @@ can pass local checks while changing the remote protocol or startup behavior.
   [grok-bot package](https://github.com/omacom/omarchy-pkgs/tree/master/pkgbuilds/grok-bot)
   installs it there. The supervisor contains no proprietary app code.
 - A Grok Bot account with local-computer access and a browser on any device.
-- OpenSSL and an up-to-date CA certificate store.
+- An up-to-date system CA certificate store for HTTPS. The CLI uses Rustls.
 
 The binary, package and user unit are all named `grokbot-headless-rs`. This
 keeps them separate from the reference's `grok-bot-headless` command and
@@ -48,16 +48,38 @@ intended Linux user after sign-in. No other account is enrolled.
 
 ### From source
 
-Use a current stable Rust toolchain, a C toolchain, pkg-config and OpenSSL
-development files. For example, on Arch run
-`sudo pacman -S --needed base-devel git rust openssl`. To install in your home
-directory, run these commands as the service user.
+Use current stable Rust, a C toolchain and Git. On Arch, install
+`base-devel git ca-certificates` and choose either `rustup` for cross-target
+builds or the distribution's `rust` package for a native build. As the service
+user, clone the repository and choose one build below.
 
 ```sh
 git clone https://github.com/itsNintu/grokbot-headless-rs.git
 cd grokbot-headless-rs
+```
+
+**Static x86_64 Linux build.** Use a rustup-managed toolchain and install
+`musl` on Arch or `musl-tools` on Debian/Ubuntu to provide `musl-gcc`.
+
+```sh
+rustup toolchain install stable --profile minimal --target x86_64-unknown-linux-musl
+cargo +stable build --locked --release --target x86_64-unknown-linux-musl
+binary=target/x86_64-unknown-linux-musl/release/grokbot-headless-rs
+```
+
+**Native build.** Use this for the distribution toolchain or another CPU
+architecture. Both Arch package recipes use the native Rust target.
+
+```sh
 cargo build --release --locked
-install -Dm755 target/release/grokbot-headless-rs "$HOME/.local/bin/grokbot-headless-rs"
+binary=target/release/grokbot-headless-rs
+```
+
+**Install either build.** In the same shell, install the binary and the
+per-user unit.
+
+```sh
+install -Dm755 "$binary" "$HOME/.local/bin/grokbot-headless-rs"
 install -d "$HOME/.config/systemd/user"
 sed 's|/usr/bin/grokbot-headless-rs|%h/.local/bin/grokbot-headless-rs|g' \
   grokbot-headless-rs.service > "$HOME/.config/systemd/user/grokbot-headless-rs.service"
@@ -125,7 +147,9 @@ systemctl --user restart grokbot-headless-rs
 systemctl --user stop grokbot-headless-rs
 ```
 
-The supervisor writes a heartbeat every 20 seconds. It renews runtime
+The supervisor uses a single-threaded event loop. It sleeps until a timer,
+signal, child exit or I/O event wakes it. It writes an atomic heartbeat every
+20 seconds without forcing a disk flush. It renews runtime
 credentials at half the shorter remaining lifetime or after 60 seconds,
 whichever comes first. Account tokens enter the refresh window five minutes
 before expiry. A failed renewal leaves the last complete descriptor in place.
@@ -222,7 +246,7 @@ missing protocol routes and invalid credential responses also require
 attention. Check the installed version, custom paths, account access and
 journal. Fix compatibility before starting again.
 
-## Tests and packaging
+## Tests and resource usage
 
 The tests need Node.js 20+, OpenSSL and `script` from util-linux. They use
 a temporary home, a disposable TLS certificate, a fake backend bound to
@@ -234,6 +258,33 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test --locked
 ```
+
+The release profile optimizes for size with full LTO, one code generation
+unit, stripped symbols and abort-on-panic. CI verifies that the musl ELF has
+no interpreter or shared library dependencies and runs the same lifecycle
+fixture on that release binary. The installed Grok Bot application still
+needs its own runtime libraries.
+
+To measure a build, set `binary` as above and run
+
+```sh
+stat -c '%s bytes' "$binary"
+node tests/fixtures/lifecycle.mjs "$binary" --measure-idle
+```
+
+This samples only the Rust supervisor in `/proc` for 65 seconds after a
+two-second warm-up. It checks that three heartbeats and a credential renewal
+occurred while the same fake daemon stayed alive. RSS excludes the daemon
+and server. CPU is expressed as a percentage of one core. The fixture uses
+a temporary CA and loopback networking, so production memory and CPU vary.
+
+## Packaging
+
+After tagging the tested release, copy `packaging/aur/PKGBUILD` to a fresh
+directory on Arch. Run `updpkgsums`, `makepkg --printsrcinfo > .SRCINFO` and
+`makepkg --cleanbuild --syncdeps` there. Use the checksummed PKGBUILD for
+both submission copies. The Omarchy recipe also needs its upstream watch
+and the generated entry in `release/owners.json`.
 
 See the [release and submission guide](packaging/README.md) for the
 [AUR recipe](packaging/aur), [Omarchy recipe](packaging/omarchy/grokbot-headless-rs),

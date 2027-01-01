@@ -1,7 +1,7 @@
 use std::{env, path::PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
-use reqwest::Url;
+use http::Uri;
 
 pub const NAME: &str = "grokbot-headless-rs";
 pub const SERVICE: &str = "grokbot-headless-rs.service";
@@ -60,6 +60,7 @@ impl Config {
                 .unwrap_or("https://api2.cursor.sh"),
             "backend",
         )?;
+        let backend = backend.to_string().trim_end_matches('/').to_owned();
         let website = service_url(
             get("SAND_CURSOR_WEBSITE_URL")
                 .or_else(|| get("CURSOR_WEBSITE_URL"))
@@ -67,6 +68,11 @@ impl Config {
                 .unwrap_or("https://cursor.com"),
             "website",
         )?;
+        // The reference resolves /loginDeepControl relative to the origin.
+        let website = format!(
+            "https://{}",
+            website.authority().context("missing website host")?
+        );
         let client_id =
             get("SAND_AUTH_CLIENT_ID").unwrap_or_else(|| "KbZUR41cY7W6zRSdpSUJ7I7mLYBKOCmB".into());
         let version_override = get("SAND_CLIENT_APP_VERSION");
@@ -94,22 +100,29 @@ impl Config {
     }
 }
 
-fn service_url(value: &str, label: &str) -> Result<String> {
-    let Ok(url) = Url::parse(value) else {
+fn service_url(value: &str, label: &str) -> Result<Uri> {
+    let Ok(uri) = value.parse::<Uri>() else {
         bail!("invalid {label} URL");
     };
     ensure!(
-        url.scheme() == "https" && url.has_host(),
+        uri.scheme_str() == Some("https"),
         "{label} URL must use HTTPS"
     );
+    let Some(authority) = uri.authority() else {
+        bail!("missing {label} host");
+    };
     ensure!(
-        url.username().is_empty()
-            && url.password().is_none()
-            && url.query().is_none()
-            && url.fragment().is_none(),
+        !authority.host().is_empty()
+            && !authority.as_str().contains('@')
+            && !value.contains(['?', '#', '\\'])
+            && value.is_ascii(),
         "{label} URL must not contain credentials, a query or a fragment"
     );
-    Ok(url.as_str().trim_end_matches('/').to_owned())
+    ensure!(
+        authority.as_str() == authority.host() || authority.port_u16().is_some(),
+        "invalid {label} port"
+    );
+    Ok(uri)
 }
 
 #[cfg(test)]
@@ -119,8 +132,8 @@ mod tests {
     #[test]
     fn require_https_even_for_loopback_and_redact_details() {
         assert_eq!(
-            service_url("https://api.example.test///", "backend").unwrap(),
-            "https://api.example.test"
+            service_url("https://[::1]:8080/api", "backend").unwrap(),
+            "https://[::1]:8080/api"
         );
         for url in [
             "http://127.0.0.1:1234",
@@ -128,6 +141,9 @@ mod tests {
             "https://user:secret@test",
             "https://test?secret",
             "https://test#secret",
+            "https://test:bad",
+            "https://test:65536",
+            "https://test\\@secret",
             "invalid-secret",
         ] {
             let err = service_url(url, "backend").unwrap_err();
@@ -155,6 +171,7 @@ mod tests {
                     "GROK_BOT_DAEMON_SCRIPT" => "/opt/daemon.cjs",
                     "CURSOR_API_BASE_URL" => "https://fallback.test",
                     "SAND_BACKEND_URL" => "https://preferred.test/",
+                    "CURSOR_WEBSITE_URL" => "https://website.test/some/path",
                     _ => return None,
                 }
                 .to_string(),
@@ -162,6 +179,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(config.backend, "https://preferred.test");
+        assert_eq!(config.website, "https://website.test");
         assert_eq!(
             config.package_json.to_str().unwrap(),
             "/opt/custom/resources/app.asar/package.json"

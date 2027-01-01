@@ -21,4 +21,4 @@ process.once('message', (bootstrap) => {
 
 // Stay alive after IPC disconnect long enough to observe SIGTERM.
 process.once('disconnect', () => setTimeout(() => process.exit(1), 2_000));
-setTimeout(() => process.exit(1), 45_000);
+setTimeout(() => process.exit(1), 100_000);

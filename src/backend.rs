@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use reqwest::{Client, RequestBuilder, Response, StatusCode, Url, redirect};
+use http::{Request, request::Builder};
 use serde_json::{Value, json};
 use tokio::time::sleep;
 use uuid::Uuid;
@@ -17,69 +17,18 @@ use crate::{
     config::Config,
     protocol::{self, Credentials, number},
     state::{self, Machine, Policy, State, now_ms},
+    transport::Transport,
 };
 
 pub struct Backend<'a> {
-    client: Client,
+    client: Transport,
     config: &'a Config,
     state: &'a State,
 }
 
-async fn send(request: RequestBuilder, action: &str) -> Result<Response> {
-    request.send().await.map_err(|error| {
-        let cause = if error.is_timeout() {
-            "timed out"
-        } else if error.is_connect() {
-            "connection or TLS failed"
-        } else {
-            "request failed"
-        };
-        anyhow!("{action} {cause}")
-    })
-}
-
-async fn response_json(mut response: Response, action: &str) -> Result<Value> {
-    let status = response.status();
-    if !status.is_success() {
-        let err = anyhow!("{action} returned HTTP {}", status.as_u16());
-        return Err(match status.as_u16() {
-            401 | 403 => err.context(NeedsAttention("check account access and sign in again")),
-            300..=399 | 400 | 404 | 405 | 410 | 415 | 422 | 426 => err.context(NeedsAttention(
-                "backend rejected the protocol, check the service URL and app compatibility",
-            )),
-            _ => err,
-        });
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| anyhow!("cannot read {action} response"))?
-    {
-        ensure!(
-            bytes.len() + chunk.len() <= 1024 * 1024,
-            "{action} response is too large"
-        );
-        bytes.extend_from_slice(&chunk);
-    }
-    if bytes.is_empty() {
-        return Ok(json!({}));
-    }
-    serde_json::from_slice(&bytes)
-        .map_err(|_| anyhow!("{action} returned invalid JSON"))
-        .context(NeedsAttention(
-            "unexpected backend response, check app compatibility",
-        ))
-}
-
 impl<'a> Backend<'a> {
     pub fn new(config: &'a Config, state: &'a State) -> Result<Self> {
-        let client = Client::builder()
-            .https_only(true)
-            .redirect(redirect::Policy::none())
-            .timeout(Duration::from_secs(20))
-            .build()
-            .map_err(|_| anyhow!("cannot initialize HTTPS client"))?;
+        let client = Transport::new()?;
         Ok(Self {
             client,
             config,
@@ -96,30 +45,27 @@ impl<'a> Backend<'a> {
         let _account = self.state.lock_account()?;
         let (verifier, challenge) = protocol::pkce()?;
         let uuid = Uuid::new_v4().to_string();
-        let mut link = Url::parse(&self.config.website)?.join("/loginDeepControl")?;
-        link.query_pairs_mut()
-            .append_pair("challenge", &challenge)
-            .append_pair("uuid", &uuid)
-            .append_pair("mode", "login")
-            .append_pair("redirectTarget", "sand")
-            .append_pair("supportsSelectedTeamLogin", "true");
-        let mut poll = Url::parse(&format!("{}/auth/poll", self.config.backend))?;
-        poll.query_pairs_mut()
-            .append_pair("uuid", &uuid)
-            .append_pair("verifier", &verifier);
+        // PKCE values are unpadded base64url and the ID is a UUID. All
+        // variable query values are already URL-safe.
+        let link = format!(
+            "{}/loginDeepControl?challenge={challenge}&uuid={uuid}&mode=login&redirectTarget=sand&supportsSelectedTeamLogin=true",
+            self.config.website
+        );
+        let poll = format!(
+            "{}/auth/poll?uuid={uuid}&verifier={verifier}",
+            self.config.backend
+        );
         writeln!(
             io::stdout(),
             "Open this private, one-time link in a browser to sign in.\n\n{link}\n\nWaiting for authorization…"
         )?;
         let mut delay_ms = 1000;
         for _ in 0..150 {
-            let response = send(self.client.get(poll.clone()), "OAuth poll").await?;
-            if response.status() == StatusCode::NOT_FOUND {
+            let Some(body) = self.client.poll(&poll).await? else {
                 sleep(Duration::from_millis(delay_ms)).await;
                 delay_ms = (delay_ms * 6 / 5).min(10_000);
                 continue;
-            }
-            let body = response_json(response, "OAuth poll").await?;
+            };
             let mut account: Credentials = serde_json::from_value(body)
                 .map_err(|_| anyhow!("OAuth poll returned incomplete credentials"))?;
             account.backend_url.clone_from(&self.config.backend);
@@ -154,16 +100,13 @@ impl<'a> Backend<'a> {
             )
         );
         if protocol::expires_soon(&account.access_token, now_ms()) {
-            let request = self
-                .client
-                .post(format!("{}/oauth/token", self.config.backend))
-                .json(&json!({
-                    "client_id": self.config.client_id,
-                    "grant_type": "refresh_token",
-                    "refresh_token": account.refresh_token,
-                }));
-            let response = send(request, "OAuth refresh").await?;
-            let body = response_json(response, "OAuth refresh").await?;
+            let request = Request::post(format!("{}/oauth/token", self.config.backend));
+            let payload = json!({
+                "client_id": self.config.client_id,
+                "grant_type": "refresh_token",
+                "refresh_token": account.refresh_token,
+            });
+            let body = self.client.post(request, &payload, "OAuth refresh").await?;
             ensure!(
                 body["shouldLogout"] != true,
                 NeedsAttention(
@@ -193,11 +136,9 @@ impl<'a> Backend<'a> {
         version: &str,
         machine: &Machine,
         account: &Credentials,
-    ) -> RequestBuilder {
-        let mut request = self
-            .client
-            .post(format!("{}/{}", self.config.backend, path))
-            .bearer_auth(&account.access_token)
+    ) -> Builder {
+        let mut request = Request::post(format!("{}/{}", self.config.backend, path))
+            .header("authorization", format!("Bearer {}", account.access_token))
             .header(
                 "x-cursor-checksum",
                 protocol::checksum(&machine.machine_id, now_ms()),
@@ -222,14 +163,21 @@ impl<'a> Backend<'a> {
         let account = self.account().await?;
         let machine = self.state.identity()?;
         let call = |path| self.authenticated(path, version, &machine, &account);
-        let register = call("aiserver.v1.DashboardService/RegisterSandMachine")
-            .json(&json!({"label": machine.label, "localToolPermission": policy}));
-        let response = send(register, "RegisterSandMachine").await?;
-        response_json(response, "RegisterSandMachine").await?;
-        let update = call("aiserver.v1.DashboardService/UpdateSandMachineLocalToolPermission")
-            .json(&json!({"machineId": machine.machine_id, "localToolPermission": policy}));
-        let response = send(update, "UpdateSandMachineLocalToolPermission").await?;
-        let body = response_json(response, "UpdateSandMachineLocalToolPermission").await?;
+        self.client
+            .post(
+                call("aiserver.v1.DashboardService/RegisterSandMachine"),
+                &json!({"label": machine.label, "localToolPermission": policy}),
+                "RegisterSandMachine",
+            )
+            .await?;
+        let body = self
+            .client
+            .post(
+                call("aiserver.v1.DashboardService/UpdateSandMachineLocalToolPermission"),
+                &json!({"machineId": machine.machine_id, "localToolPermission": policy}),
+                "UpdateSandMachineLocalToolPermission",
+            )
+            .await?;
         ensure!(
             body["machine"]["machineId"] == machine.machine_id,
             "backend returned a different machine ID"
@@ -247,14 +195,19 @@ impl<'a> Backend<'a> {
         let account = self.account().await?;
         let machine = self.state.identity()?;
         let call = |path| self.authenticated(path, version, &machine, &account);
-        let daemon = call("sand-box/local-exec-daemon-credential").json(&json!({}));
-        let computer = call("aiserver.v1.GrokBotService/IssueGrokBotUserComputerCredential")
-            .json(&json!({"machineId": machine.machine_id}));
-        let mint =
-            async |request, action| response_json(send(request, action).await?, action).await;
+        let empty = json!({});
+        let payload = json!({"machineId": machine.machine_id});
         let (daemon, computer) = tokio::try_join!(
-            mint(daemon, "local daemon credential mint"),
-            mint(computer, "IssueGrokBotUserComputerCredential")
+            self.client.post(
+                call("sand-box/local-exec-daemon-credential"),
+                &empty,
+                "local daemon credential mint"
+            ),
+            self.client.post(
+                call("aiserver.v1.GrokBotService/IssueGrokBotUserComputerCredential"),
+                &payload,
+                "IssueGrokBotUserComputerCredential"
+            )
         )?;
         for reply in [&daemon, &computer] {
             reply["credential"]

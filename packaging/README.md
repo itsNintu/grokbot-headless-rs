@@ -6,6 +6,11 @@ optional package dependency because it can also be installed separately.
 Omarchy's [grok-bot recipe](https://github.com/omacom/omarchy-pkgs/tree/master/pkgbuilds/grok-bot)
 ships the application at the default location.
 
+Arch packages use the distribution's native Rust target on x86_64 and aarch64.
+The CLI uses the system CA store. OpenSSL creates a disposable certificate
+during tests. CI also builds a static x86_64 musl executable, checks its ELF
+headers, reports its size and exercises that binary against the local fixtures.
+
 ## Prepare a release
 
 1. In a clean checkout, run `git switch main && git pull --ff-only`.

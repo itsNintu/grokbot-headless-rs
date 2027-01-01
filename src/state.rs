@@ -35,7 +35,7 @@ pub struct Machine {
     pub label: String,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Policy {
     Always,
@@ -111,9 +111,12 @@ impl State {
     }
 
     pub fn heartbeat(&self) -> Result<()> {
-        save(
+        // Ephemeral liveness data needs atomic visibility, but forcing the
+        // disk and directory to sync every 20 seconds buys no durability.
+        replace_json(
             &self.heartbeat,
             &json!({"pid": std::process::id(), "at": now_ms()}),
+            false,
         )
     }
 
@@ -181,13 +184,21 @@ fn lock(path: &Path, busy: &'static str) -> Result<File> {
 }
 
 pub fn save(path: &Path, value: &impl Serialize) -> Result<()> {
+    replace_json(path, value, true)
+}
+
+fn replace_json(path: &Path, value: &impl Serialize, durable: bool) -> Result<()> {
     let dir = prepare_dir(path)?;
     let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-    serde_json::to_writer_pretty(&mut temp, value)?;
-    temp.write_all(b"\n")?;
-    temp.as_file().sync_all()?;
+    // Serialize these small records in memory to issue a single write.
+    temp.write_all(&serde_json::to_vec(value)?)?;
+    if durable {
+        temp.as_file().sync_all()?;
+    }
     temp.persist(path).map_err(|e| e.error)?;
-    File::open(dir)?.sync_all()?;
+    if durable {
+        File::open(dir)?.sync_all()?;
+    }
     Ok(())
 }
 

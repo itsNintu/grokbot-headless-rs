@@ -14,6 +14,7 @@ import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const cli = process.argv[2];
+const measuring = process.argv[3] === '--measure-idle';
 const home = mkdtempSync(join(tmpdir(), 'headless-'));
 const app = join(home, 'Grok Bot', 'grok-bot');
 const archive = join(dirname(app), 'resources', 'app.asar');
@@ -34,8 +35,7 @@ const fresh = jwt(Math.floor(Date.now() / 1000) + 3600);
 
 const calls = [];
 const requests = method => calls.filter(call => call.method === method);
-let failNextMint = false;
-let unsupportedProtocol = false;
+let nextMintFailure;
 let lifetime = 3_600_000;
 async function backend(req, res) {
   const url = new URL(req.url, 'https://127.0.0.1');
@@ -69,10 +69,12 @@ async function backend(req, res) {
         ...body, localToolPermission: body.localToolPermission === 'always' ? 'ask' : body.localToolPermission,
       } });
     case 'POST /sand-box/local-exec-daemon-credential':
-      if (unsupportedProtocol) return reply(404, { message: 'fixture-error ' + req.headers.authorization });
-      if (failNextMint) {
-        failNextMint = false;
-        return reply(503, { message: 'fixture-error ' + req.headers.authorization });
+      if (nextMintFailure) {
+        const failure = nextMintFailure;
+        nextMintFailure = undefined;
+        if (failure === 'oversized') return reply(200, { credential: 'x'.repeat(1024 * 1024) });
+        if (failure === 307) res.setHeader('Location', '/redirect-target');
+        return reply(failure, { message: 'fixture-error ' + req.headers.authorization });
       }
       return reply(200, { credential: 'fixture-daemon', expiresAtMs: Date.now() + 7_200_000 });
     case 'POST /aiserver.v1.GrokBotService/IssueGrokBotUserComputerCredential':
@@ -100,6 +102,61 @@ function noSecrets(text) {
     'command exposed sensitive output');
 }
 
+// Sample only the Rust PID. The fake daemon and HTTPS server have separate PIDs.
+async function measureIdle({ child, exit }) {
+  try {
+    const daemon = await waitFor(() => existsSync(discovery) && json(discovery), 'daemon startup');
+    const proc = name => readFileSync(`/proc/${child.pid}/${name}`, 'utf8');
+    const ticksPerSecond = Number(execFileSync('getconf', ['CLK_TCK']));
+    const hasSchedstat = existsSync(`/proc/${child.pid}/schedstat`);
+    function sample() {
+      const status = proc('status');
+      const stat = proc('stat');
+      // Field 3 follows the parenthesized command. Fields 14 and 15 exclude children.
+      const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+      return {
+        time: performance.now(),
+        ticks: Number(fields[11]) + Number(fields[12]),
+        runtimeNs: hasSchedstat ? Number(proc('schedstat').split(' ')[0]) : null,
+        threads: Number(status.match(/^Threads:\s+(\d+)/m)[1]),
+        rss: Number(status.match(/^VmRSS:\s+(\d+)/m)[1]),
+        heartbeat: json(heartbeat).at,
+      };
+    }
+
+    await sleep(2_000);
+    const samples = [sample()];
+    const mints = () => requests('IssueGrokBotUserComputerCredential').length;
+    const initialMints = mints();
+    for (let i = 0; i < 13; i++) {
+      await sleep(5_000);
+      samples.push(sample());
+    }
+    const first = samples[0], last = samples.at(-1);
+    const elapsedMs = last.time - first.time;
+    const ticks = last.ticks - first.ticks;
+    // schedstat has nanosecond resolution but covers only the main thread.
+    const useSchedstat = hasSchedstat && samples.every(s => s.threads === 1);
+    const cpuMs = useSchedstat ? (last.runtimeNs - first.runtimeNs) / 1e6 : ticks * 1000 / ticksPerSecond;
+    const rss = samples.map(s => s.rss);
+    const heartbeats = new Set(samples.map(s => s.heartbeat)).size - 1;
+    const renewals = mints() - initialMints;
+    assert.ok(heartbeats >= 3 && renewals >= 1);
+    assert.equal(json(discovery).pid, daemon.pid);
+    console.log(JSON.stringify({
+      component: 'supervisor', elapsedMs, heartbeats, renewals,
+      rssKiB: { min: Math.min(...rss), max: Math.max(...rss), final: last.rss },
+      ticks, ticksPerSecond, cpuSource: useSchedstat ? 'schedstat' : 'stat',
+      cpuMs, cpuPercentOneCore: 100 * cpuMs / elapsedMs,
+    }, null, 2));
+  } finally {
+    child.kill('SIGTERM');
+    const result = await exit;
+    noSecrets(result.stdout + result.stderr);
+    assert.equal(result.code, 0);
+  }
+}
+
 async function exercise(api, cert) {
   // Keep the real systemctl unreachable even if the shim cannot execute.
   const env = {
@@ -112,7 +169,7 @@ async function exercise(api, cert) {
   function start(args, tty = false) {
     // Give only interactive login a terminal. Discard the typescript.
     const child = spawn(tty ? '/usr/bin/script' : cli, tty ? ['-qec', 'exec "$CLI" login', '/dev/null'] : args,
-      { env, detached: true, stdio: ['ignore', 'pipe', 'pipe'], timeout: 45_000, killSignal: 'SIGKILL' });
+      { env, detached: true, stdio: ['ignore', 'pipe', 'pipe'], timeout: measuring ? 90_000 : 45_000, killSignal: 'SIGKILL' });
     let stdout = '', stderr = '';
     child.stdout.on('data', chunk => { stdout += chunk; });
     child.stderr.on('data', chunk => { stderr += chunk; });
@@ -158,7 +215,14 @@ async function exercise(api, cert) {
   assert.equal(calls.length, polls.length);
   env.CURSOR_API_BASE_URL = api;
 
+  // Without the disposable CA, the HTTPS server must receive no credentials.
+  delete env.SSL_CERT_FILE;
+  await run(['check'], { fail: true });
+  assert.equal(calls.length, polls.length);
+  env.SSL_CERT_FILE = cert;
+
   await run(['policy', 'never']);
+  if (measuring) return measureIdle(start(['run']));
   assert.equal(mode(root), 0o700);
   assert.ok(json(credentials).accessToken === fresh && json(credentials).refreshToken === 'fixture-rotated');
   assert.equal(requests('token').length, 1);
@@ -195,9 +259,13 @@ async function exercise(api, cert) {
   assert.equal(saved.userComputer.accountScope, sha256('test').digest('hex'));
   assert.equal(saved.userComputer.expiresAtMs, computer.expiry);
   assert.equal(saved.userComputer.serverAuthoritative, true);
-  failNextMint = true;
-  await run(['check'], { fail: true });
-  assert.equal(json(descriptor).userComputer.expiresAtMs, computer.expiry);
+  for (const failure of [503, 307, 'oversized']) {
+    nextMintFailure = failure;
+    await run(['check'], { fail: true });
+    assert.equal(nextMintFailure, undefined);
+    assert.equal(json(descriptor).userComputer.expiresAtMs, computer.expiry);
+  }
+  assert.equal(requests('redirect-target').length, 0);
 
   lifetime = 5_000;
   const supervisor = start(['run']);
@@ -235,10 +303,10 @@ async function exercise(api, cert) {
 
     const afterRestart = json(heartbeat).at;
     const renewed = json(descriptor).userComputer.expiresAtMs;
-    failNextMint = true;
+    nextMintFailure = 503;
     await waitFor(() => json(heartbeat).at > afterRestart, 'periodic heartbeat', 25_000);
     await waitFor(() => json(descriptor).userComputer.expiresAtMs > renewed, 'retry after HTTP 503');
-    assert.equal(failNextMint, false);
+    assert.equal(nextMintFailure, undefined);
     assert.equal(json(discovery).pid, restarted);
 
     supervisor.child.kill('SIGTERM');
@@ -254,12 +322,11 @@ async function exercise(api, cert) {
 
   assert.ok(!existsSync(discovery));
   // A missing backend route must not cause a systemd restart loop.
-  unsupportedProtocol = true;
+  nextMintFailure = 404;
   const rejected = await start(['run']).exit;
   noSecrets(rejected.stdout + rejected.stderr);
   assert.equal(rejected.code, 78);
   assert.match(rejected.stderr, /HTTP 404/);
-  unsupportedProtocol = false;
 
   // Simulate an update that moves the entry point while the service is running.
   const update = start(['run']);
@@ -300,13 +367,17 @@ case "$2" in
 esac
 `, { mode: 0o755 });
 
-  execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256',
-    '-nodes', '-days', '1', '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1',
-    '-keyout', key, '-out', cert], { stdio: 'ignore' });
+  const ca = join(home, 'ca.pem');
+  const caKey = join(home, 'ca-key.pem');
+  const issue = (...args) => execFileSync('openssl', ['req', '-x509', '-newkey', 'ec',
+    '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-days', '1', ...args], { stdio: 'ignore' });
+  issue('-subj', '/CN=Test CA', '-addext', 'basicConstraints=critical,CA:TRUE', '-keyout', caKey, '-out', ca);
+  issue('-CA', ca, '-CAkey', caKey, '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1',
+    '-addext', 'basicConstraints=critical,CA:FALSE', '-keyout', key, '-out', cert);
   server = createServer({ cert: readFileSync(cert), key: readFileSync(key) }, backend);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  await exercise('https://127.0.0.1:' + server.address().port, cert);
+  await exercise('https://127.0.0.1:' + server.address().port, ca);
 } finally {
   server?.close();
   rmSync(home, { recursive: true, force: true });

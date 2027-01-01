@@ -17,7 +17,7 @@ jobs:
       - name: Install toolchain and test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libssl-dev openssl pkg-config systemd util-linux
+          sudo apt-get install -y openssl systemd util-linux
           node --version
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustup default stable
@@ -30,12 +30,36 @@ jobs:
           sudo install -Dm755 target/debug/grokbot-headless-rs /usr/bin/grokbot-headless-rs
           XDG_RUNTIME_DIR="$(mktemp -d)" systemd-analyze --user verify grokbot-headless-rs.service
 
+  musl:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the static target and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y binutils musl-tools openssl util-linux
+          rustup toolchain install stable --profile minimal --target x86_64-unknown-linux-musl
+      - name: Build and exercise the static release binary
+        shell: bash
+        run: |
+          cargo +stable build --release --locked --target x86_64-unknown-linux-musl
+          binary="$PWD/target/x86_64-unknown-linux-musl/release/grokbot-headless-rs"
+          headers=$(readelf --wide --program-headers --dynamic "$binary")
+          if grep -E 'INTERP|NEEDED' <<< "$headers"; then
+            echo "The musl binary requires a dynamic loader or shared library" >&2
+            exit 1
+          fi
+          stat -c 'Static x86_64 musl binary size is %s bytes' "$binary" | tee -a "$GITHUB_STEP_SUMMARY"
+          node tests/fixtures/lifecycle.mjs "$binary"
+
   package:
     runs-on: ubuntu-latest
     container: archlinux:base-devel
     steps:
       - name: Install Arch build dependencies
-        run: pacman -Syu --needed --noconfirm git rust nodejs openssl pkgconf systemd util-linux
+        run: pacman -Syu --needed --noconfirm git rust nodejs openssl systemd util-linux
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0

@@ -1,9 +1,11 @@
 mod app;
 mod backend;
+mod cli;
 mod config;
 mod protocol;
 mod state;
 mod supervisor;
+mod transport;
 
 use std::{
     fmt,
@@ -12,7 +14,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use clap::{Parser, Subcommand};
+use cli::Action;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::{process::Command, time::timeout};
@@ -20,36 +22,6 @@ use tokio::{process::Command, time::timeout};
 use backend::Backend;
 use config::{Config, NAME, REFERENCE_VERSION, SERVICE};
 use state::{Machine, Policy, State};
-
-#[derive(Parser)]
-#[command(version, about)]
-struct Cli {
-    #[command(subcommand)]
-    command: Action,
-}
-
-#[derive(Subcommand)]
-enum Action {
-    /// Show a private browser sign-in link on this terminal.
-    Login,
-    /// Supervise the installed local-computer daemon in the foreground.
-    Run,
-    /// Report machine, daemon, policy, credential expiry and service state as JSON.
-    Status,
-    /// Verify the installed app and both remote credential calls.
-    Check {
-        /// Check only local files and the daemon entry point. No account or network needed.
-        #[arg(long)]
-        local: bool,
-    },
-    /// Register this computer and synchronize its execution policy (default ask).
-    Policy {
-        #[arg(value_enum)]
-        policy: Policy,
-    },
-    /// Stop the user service and delete local credentials, preserving identity and policy.
-    Logout,
-}
 
 /// Restarting the same installation or retrying a rejected protocol cannot
 /// fix these failures. Match RestartPreventExitStatus in the service.
@@ -185,7 +157,11 @@ async fn execute(action: Action) -> Result<()> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
-    match execute(Cli::parse().command).await {
+    let action = match cli::parse() {
+        Ok(action) => action,
+        Err(code) => return code,
+    };
+    match execute(action).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{NAME}: {error:#}");

@@ -1,16 +1,16 @@
 //! Wire-format helpers for the internal protocol used by the Node controller.
 
 use anyhow::{Result, ensure};
+use aws_lc_rs::digest::{SHA256, digest};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 pub fn pkce() -> Result<(String, String)> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes)?;
     let verifier = URL_SAFE_NO_PAD.encode(bytes);
-    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+    let challenge = URL_SAFE_NO_PAD.encode(digest(&SHA256, verifier.as_bytes()));
     Ok((verifier, challenge))
 }
 
@@ -52,7 +52,7 @@ pub fn account_scope(token: &str) -> String {
         .unwrap_or(token);
     use std::fmt::Write;
     let mut hex = String::with_capacity(64);
-    for byte in Sha256::digest(id.as_bytes()) {
+    for byte in digest(&SHA256, id.as_bytes()).as_ref() {
         write!(hex, "{byte:02x}").expect("writing to String");
     }
     hex
@@ -110,7 +110,7 @@ mod tests {
         assert_eq!(URL_SAFE_NO_PAD.decode(&verifier).unwrap().len(), 32);
         assert_eq!(
             challenge,
-            URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
+            URL_SAFE_NO_PAD.encode(digest(&SHA256, verifier.as_bytes()))
         );
     }
 
