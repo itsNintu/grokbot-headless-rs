@@ -31,14 +31,15 @@ RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq 
   libpam-systemd dbus-user-session openssh-server sudo curl ca-certificates >/dev/null && systemctl enable ssh
 """ + ACCOUNT,
     # Arch with Omarchy's own repository. Rootless containers cannot use pacman's download sandbox.
+    # Omarchy has polkit, which lets users turn on their own lingering without sudo.
     "omarchy": """FROM docker.io/library/archlinux:base
-RUN base=https://raw.githubusercontent.com/omacom/omarchy/master/default/pacman \\
+RUN base=https://raw.githubusercontent.com/omacom/omarchy/quattro/default/pacman \\
  && curl -fsSL $base/pacman-stable.conf | sed 's/^DownloadUser.*/DisableSandbox/' > /etc/pacman.conf \\
  && curl -fsSL $base/mirrorlist-stable > /etc/pacman.d/mirrorlist \\
  && pacman-key --init && pacman-key --populate archlinux \\
  && sed 's/^SigLevel.*/SigLevel = Never/' /etc/pacman.conf > /tmp/bootstrap.conf \\
  && pacman --config /tmp/bootstrap.conf -Sy --noconfirm omarchy-keyring && pacman-key --populate omarchy \\
- && pacman -Syu --noconfirm --needed sudo openssh && ssh-keygen -A && systemctl enable sshd
+ && pacman -Syu --noconfirm --needed sudo openssh polkit && ssh-keygen -A && systemctl enable sshd
 """ + ACCOUNT,
 }
 
