@@ -1,6 +1,6 @@
 [package]
 name = "grokbot-headless-rs"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.89"
 description = "Run the installed Grok Bot local-computer daemon without a desktop session"

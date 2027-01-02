@@ -11,12 +11,12 @@ or separately installed Node.js runtime is needed for operation.
 
 **Compatibility is experimental.** The daemon's protocol is internal to Grok
 Bot, so an app update can break it. Local checks cannot detect changes in the
-remote protocol. Release 0.1.0 has been tested with these versions on x86_64.
+remote protocol. Release 0.1.1 has been tested with these versions on x86_64.
 
 | Grok Bot | Electron | Result |
 | --- | --- | --- |
-| 1.15.1 | 43.8.9 | **Live.** An Omarchy machine running the Arch package signed in, showed as online in the Grok Bot app and reconnected by itself after a reboot. |
-| 1.17.1 | 44.11.2 and 45.8.3 | **Offline only.** The release binary passes the local check, and starts and stops the daemon cleanly. Sign-in hasn't been tested with this version. |
+| 1.15.1 | 43.8.9 | **Live.** An account on an Omarchy machine signed in over SSH and stayed connected after logging out. Release 0.1.0 also reconnected by itself after a reboot. |
+| 1.17.1 | 44.11.2 | **Live.** An account in an Omarchy container signed in over SSH, stayed connected after logging out, and reconnected by itself after a restart with nobody logged in. |
 
 On aarch64, only the automated tests have run. They use a fake daemon.
 
@@ -85,8 +85,10 @@ shadowing the packaged files.
 ### Arch and Omarchy package
 
 The Omarchy package is [waiting for review](https://github.com/omacom/omarchy-pkgs/pull/7441),
-so `pacman` can't download it yet. There is no AUR package. Until the Omarchy
-package is merged, build it from this repository as a user with sudo access.
+so `pacman` can't download it yet. Until it is merged, build it from this
+repository as a user with sudo access. It supports x86_64 only, because Arch
+Linux ARM has no Electron that can run the daemon. On ARM, use the
+[release binary](#release-binary) with an official Electron release.
 
 ```sh
 sudo pacman -S --needed base-devel git
@@ -123,7 +125,7 @@ binary=target/x86_64-unknown-linux-musl/release/grokbot-headless-rs
 ```
 
 **Native build.** Use this for the distribution toolchain or another CPU
-architecture. Both Arch package recipes use the native Rust target.
+architecture. The Arch package recipe also uses the native Rust target.
 
 ```sh
 cargo build --release --locked
@@ -156,20 +158,22 @@ grokbot-headless-rs policy ask
 grokbot-headless-rs check
 ```
 
-After both commands succeed, enable the unit and lingering. Lingering starts
-your user manager at boot and keeps it running after logout.
+After both commands succeed, enable the unit and lingering. Without lingering,
+systemd stops your services shortly after your last SSH session closes and
+doesn't start them at boot. The setting covers all user services of the account.
 
 ```sh
 systemctl --user daemon-reload
 systemctl --user enable --now grokbot-headless-rs.service
-sudo loginctl enable-linger "$USER"
-loginctl show-user "$USER" -p Linger
+loginctl enable-linger "$USER"
 grokbot-headless-rs status
 ```
 
-Expect `Linger=yes`, `serviceState` of `active`, and `daemonAlive` of `true`
-once the daemon publishes its PID. After reboot, check the service start
-time in the journal to confirm startup before an interactive login.
+Expect `lingering` of `true`, `serviceState` of `active`, and `daemonAlive` of
+`true` once the daemon publishes its PID. If `loginctl` says `Access denied`,
+for example because polkit isn't installed, run that line with `sudo` instead.
+After reboot, check the service start time in the journal to confirm startup
+before an interactive login.
 
 ## Operations
 
@@ -178,7 +182,7 @@ time in the journal to confirm startup before an interactive login.
 | `grokbot-headless-rs check --local` | Checks the executable and archive, resolves the daemon entry point and reads the actual installed version. No account or network required. |
 | `grokbot-headless-rs check` | Also validates account credentials, refreshes them as needed and writes a fresh pair of runtime credentials. Sends no tool request. |
 | `grokbot-headless-rs run` | Supervises the daemon in the foreground. Stop the unit first. Ctrl-C or SIGTERM shuts it down. |
-| `grokbot-headless-rs status` | Prints JSON with machine label and ID, discovered PID and liveness, policy, credential expiries in Unix milliseconds, data root and systemd state. |
+| `grokbot-headless-rs status` | Prints JSON with machine label and ID, discovered PID and liveness, policy, credential expiries in Unix milliseconds, data root, systemd state and lingering. |
 | `grokbot-headless-rs logout` | Stops the user service and deletes local credentials and runtime discovery files. Identity and policy remain. Stop a foreground supervisor first. |
 
 ```sh
@@ -202,7 +206,9 @@ handle SIGTERM before forced termination.
 `status` checks the discovered PID's script argument in `/proc` to reject
 stale records after PID reuse. Confirm the computer shows **Connected** in
 Grok Bot separately. `serviceState` can be
-`unknown` if the systemd user manager is unavailable. For sign-in problems,
+`unknown` if the systemd user manager is unavailable, and `lingering` is `null`
+if systemd's login manager can't be reached. If the service keeps stopping when
+you log out, check that `lingering` is `true`. For sign-in problems,
 stop the unit, run `login` again and repeat registration and the full check.
 
 **Before switching accounts**, run
@@ -357,14 +363,10 @@ a temporary CA and loopback networking, so production memory and CPU vary.
 
 ## Packaging
 
-Run `packaging/stage-aur.sh /path/to/new-directory` on Arch to generate a
-checksummed PKGBUILD and .SRCINFO for the current commit. Verify them against
-the release tag before submission. The Omarchy recipe also needs its upstream
-watch and the generated entry in `release/owners.json`.
-
-See the [release and submission guide](packaging/README.md) for the
-[AUR recipe](packaging/aur), [Omarchy recipe](packaging/omarchy/grokbot-headless-rs),
-checksum generation and pre-submission checks.
+Run `packaging/stage-recipe.sh /path/to/new-directory` to get the
+[Omarchy recipe](packaging/omarchy/grokbot-headless-rs) with the checksum of the
+current commit. The [release guide](packaging/README.md) covers the checks before
+tagging and how new versions reach Omarchy.
 
 ## Uninstall
 
@@ -378,7 +380,7 @@ binary or source install, remove `~/.local/bin/grokbot-headless-rs` and
 `~/.config/systemd/user/grokbot-headless-rs.service`. Then run
 `systemctl --user daemon-reload`. To purge identity, policy and residual
 state too, remove the two controller directories listed above. Only run
-`sudo loginctl disable-linger "$USER"` if no other service needs lingering.
+`loginctl disable-linger "$USER"` if no other service needs lingering.
 The official Grok Bot application remains installed.
 
 ## License and affiliation

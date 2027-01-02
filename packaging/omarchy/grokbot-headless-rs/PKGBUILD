@@ -1,19 +1,22 @@
 # Maintainer: grokbot-headless-rs contributors <https://github.com/itsNintu/grokbot-headless-rs>
 
 pkgname=grokbot-headless-rs
-pkgver=0.1.0
+pkgver=0.1.1
 pkgrel=1
 pkgdesc='Headless supervisor for the installed Grok Bot local-computer daemon'
-arch=('x86_64' 'aarch64')
+# The daemon needs an Electron with Node mode. Arch Linux ARM has none, and the app's own has it off.
+arch=('x86_64')
 url='https://github.com/itsNintu/grokbot-headless-rs'
 license=('MIT')
 depends=('ca-certificates' 'glibc' 'libgcc' 'systemd')
 optdepends=(
   'grok-bot: provides the official application and daemon required to run the service'
   'electron: runs the daemon when the app lacks Node mode (a versioned Electron also works)'
+  'polkit: lets users turn on lingering without sudo'
 )
 makedepends=('cargo' 'git')
 checkdepends=('nodejs' 'openssl' 'util-linux')
+install=$pkgname.install
 # Cargo controls Rust LTO and stripping. Avoid GCC LTO on bundled C objects.
 options=('!debug' '!lto')
 source=("$pkgname::git+$url.git#tag=v$pkgver")

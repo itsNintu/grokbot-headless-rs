@@ -1,5 +1,5 @@
 // The server and fake Electron process use Node built-ins only. Every command
-// runs with an isolated home, a fake systemctl and an explicit environment.
+// runs with an isolated home, fake systemd commands and an explicit environment.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -27,6 +27,7 @@ const settings = join(root, 'settings.json');
 const descriptor = join(root, 'local-exec-daemon-credential.json');
 const discovery = join(root, 'local-exec-daemon.json');
 const heartbeat = join(root, 'local-exec-supervisor.json');
+const linger = join(home, 'linger');
 const json = path => JSON.parse(readFileSync(path, 'utf8'));
 const mode = path => statSync(path).mode & 0o777;
 const sha256 = text => createHash('sha256').update(text);
@@ -158,7 +159,7 @@ async function measureIdle({ child, exit }) {
 }
 
 async function exercise(api, cert) {
-  // Keep the real systemctl unreachable even if the shim cannot execute.
+  // Keep the real systemctl and loginctl unreachable even if a shim cannot execute.
   const env = {
     HOME: home, PATH: home, CLI: cli, SSL_CERT_FILE: cert,
     GROK_BOT_BINARY: app, GROK_BOT_DAEMON_SCRIPT: script,
@@ -202,7 +203,11 @@ async function exercise(api, cert) {
   await run(['login'], { fail: true }); // no one-time links in redirected output
   assert.equal(calls.length, 0);
 
+  // Without lingering, systemd stops the service at logout. Say so, and leave the setting alone.
   const output = await run(['login'], { tty: true });
+  assert.match(output, new RegExp(`Lingering is off.* run loginctl enable-linger ${process.getuid()}\\s`, 's'));
+  assert.ok(!existsSync(linger));
+  assert.equal(JSON.parse(await run(['status'])).lingering, false);
   const link = new URL(output.match(/https:\/\/\S+/)[0]);
   assert.ok(link.origin === api && link.pathname === '/loginDeepControl');
   assert.equal(link.searchParams.get('mode'), 'login');
@@ -359,6 +364,16 @@ async function exercise(api, cert) {
   assert.equal(json(machine).machineId, machineId);
   assert.equal(json(settings).localToolPermission, 'never');
   await run(['check', '--local'], { fail: true }); // archive remains, entry no longer resolves
+
+  writeFileSync(linger, '');
+  assert.equal(JSON.parse(await run(['status'])).lingering, true);
+  assert.doesNotMatch(await run(['login'], { tty: true }), /lingering/i);
+  // Without an answer from logind the state is unknown, so give no advice.
+  writeFileSync(join(home, 'logind-down'), '');
+  assert.equal(JSON.parse(await run(['status'])).lingering, null);
+  assert.doesNotMatch(await run(['login'], { tty: true }), /lingering/i);
+  rmSync(join(home, 'loginctl'));
+  assert.equal(JSON.parse(await run(['status'])).lingering, null);
 }
 
 const cert = join(home, 'cert.pem');
@@ -374,6 +389,17 @@ try {
 case "$2" in
   is-active) echo active ;;
   stop) : > "$HOME/service-stop" ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o755 });
+
+  // Like logind, answer with an error for a user who has no session and no lingering.
+  writeFileSync(join(home, 'loginctl'), `#!/bin/sh
+[ ! -e "$HOME/logind-down" ] || exit 1
+case "$*" in
+  'show-user ${process.getuid()} --property=Linger --value') [ -e "$HOME/linger" ] && echo yes ;;
+  'enable-linger'*) : > "$HOME/linger" ;;
+  list-users) ;;
   *) exit 1 ;;
 esac
 `, { mode: 0o755 });
