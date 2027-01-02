@@ -86,7 +86,9 @@ shadowing the packaged files.
 
 The Omarchy package is [waiting for review](https://github.com/omacom/omarchy-pkgs/pull/7441),
 so `pacman` can't download it yet. Until it is merged, build it from this
-repository as a user with sudo access.
+repository as a user with sudo access. It supports x86_64 only, because Arch
+Linux ARM has no Electron that can run the daemon. On ARM, use the
+[release binary](#release-binary) with an official Electron release.
 
 ```sh
 sudo pacman -S --needed base-devel git

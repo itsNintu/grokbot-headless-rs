@@ -12,7 +12,10 @@ ships the application at the default location.
 Every user enables the service and lingering for their own account. The package
 changes neither setting. Its `.install` file prints the commands to run.
 
-The package uses the distribution's native Rust target on x86_64 and aarch64.
+The package is for x86_64 only. The daemon needs an Electron with Node mode.
+Arch Linux ARM has none, and the one inside the official app has Node mode
+switched off.
+
 The CLI uses the system CA store. OpenSSL creates a disposable certificate
 during tests. CI also builds static musl executables for x86_64 and aarch64,
 checks their ELF headers, reports their sizes and exercises each binary against
@@ -117,6 +120,6 @@ git push -u origin update-grokbot-headless-rs
 ```
 
 Expect `already current` from the watch after tagging. Test the unsigned package
-under `build-output/edge/x86_64/`. To also build for Arm, add `--arch aarch64` to
-the build command. Open a single-package PR to `omacom/omarchy-pkgs:master` with
-the headless Omarchy use case, the Grok Bot version and the tests you ran.
+under `build-output/edge/x86_64/`. Open a single-package PR to
+`omacom/omarchy-pkgs:master` with the headless Omarchy use case, the Grok Bot
+version and the tests you ran.
