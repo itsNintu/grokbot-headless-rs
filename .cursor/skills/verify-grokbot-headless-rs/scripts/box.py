@@ -125,7 +125,8 @@ def paste(name, *specs):
 
     wait(rb"[$#] ", 15)
     # The prompt reports the status, so nothing is typed ahead of a command that reads input.
-    os.write(fd, b"export TERM=dumb PAGER=cat; cd ~; trap 'echo \"__FAILED status=$? command: $BASH_COMMAND\"' ERR;"
+    # Omarchy's default .bashrc starts Starship, which would redraw it from PROMPT_COMMAND.
+    os.write(fd, b"unset PROMPT_COMMAND; export TERM=dumb PAGER=cat; cd ~; trap 'echo \"__FAILED status=$? command: $BASH_COMMAND\"' ERR;"
                  b" PS1='__AT status=$? \\$ '; PS2=''\r")
     wait(rb"__AT status=\d+ [$#] ", 15)
     time.sleep(0.3)
