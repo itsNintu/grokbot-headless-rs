@@ -42,8 +42,8 @@ async fn compatible_version(config: &Config) -> Result<String> {
         .context(NeedsAttention("Grok Bot compatibility check failed"))
 }
 
-/// Trimmed stdout, whatever the exit status. None if the command can't run in time.
-async fn capture(program: &str, args: &[&str], seconds: u64) -> Option<String> {
+/// Whether the command succeeded, and its trimmed stdout. None if it can't run in time.
+async fn capture(program: &str, args: &[&str], seconds: u64) -> Option<(bool, String)> {
     let mut command = Command::new(program);
     command
         .args(args)
@@ -54,7 +54,8 @@ async fn capture(program: &str, args: &[&str], seconds: u64) -> Option<String> {
         .await
         .ok()?
         .ok()?;
-    Some(String::from_utf8(output.stdout).ok()?.trim().to_string())
+    let stdout = String::from_utf8(output.stdout).ok()?.trim().to_string();
+    Some((output.status.success(), stdout))
 }
 
 async fn status(config: &Config, state: &State) -> Result<Value> {
@@ -71,7 +72,8 @@ async fn status(config: &Config, state: &State) -> Result<Value> {
     let daemon_expiry = protocol::number(&descriptor["expiresAtMs"]);
     let service = capture("systemctl", &["--user", "is-active", SERVICE], 3).await;
     let service = service
-        .as_deref()
+        .as_ref()
+        .map(|(_, state)| state.as_str())
         .filter(|s| {
             matches!(
                 *s,
@@ -128,7 +130,6 @@ async fn execute(action: Action) -> Result<()> {
         Action::Login => {
             Backend::new(&config, &state)?.login().await?;
             linger::offer().await;
-            println!("Next, register this computer with {NAME} policy ask");
         }
         Action::Run => supervisor::run(&config, &state).await?,
         Action::Status => println!("{:#}", status(&config, &state).await?),

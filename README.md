@@ -11,12 +11,12 @@ or separately installed Node.js runtime is needed for operation.
 
 **Compatibility is experimental.** The daemon's protocol is internal to Grok
 Bot, so an app update can break it. Local checks cannot detect changes in the
-remote protocol. Release 0.1.0 has been tested with these versions on x86_64.
+remote protocol. Release 0.1.1 has been tested with these versions on x86_64.
 
 | Grok Bot | Electron | Result |
 | --- | --- | --- |
-| 1.15.1 | 43.8.9 | **Live.** An Omarchy machine running the Arch package signed in, showed as online in the Grok Bot app and reconnected by itself after a reboot. |
-| 1.17.1 | 44.11.2 and 45.8.3 | **Offline only.** The release binary passes the local check, and starts and stops the daemon cleanly. Sign-in hasn't been tested with this version. |
+| 1.15.1 | 43.8.9 | **Live.** An account on an Omarchy machine signed in over SSH and stayed connected after logging out. Release 0.1.0 also reconnected by itself after a reboot. |
+| 1.17.1 | 44.11.2 | **Live.** An account in an Omarchy container signed in over SSH, stayed connected after logging out, and reconnected by itself after a restart with nobody logged in. |
 
 On aarch64, only the automated tests have run. They use a fake daemon.
 
@@ -207,8 +207,8 @@ handle SIGTERM before forced termination.
 stale records after PID reuse. Confirm the computer shows **Connected** in
 Grok Bot separately. `serviceState` can be
 `unknown` if the systemd user manager is unavailable, and `lingering` is `null`
-if `loginctl` can't run. If the service keeps stopping when you log out, check
-that `lingering` is `true`. For sign-in problems,
+if systemd's login manager can't be reached. If the service keeps stopping when
+you log out, check that `lingering` is `true`. For sign-in problems,
 stop the unit, run `login` again and repeat registration and the full check.
 
 **Before switching accounts**, run

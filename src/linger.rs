@@ -4,9 +4,12 @@
 //! none at boot, unless lingering is on for the account. logind owns that
 //! setting, so ask it each time and never store a copy.
 
-use std::io::{self, IsTerminal, Write};
+use std::{
+    io::{self, IsTerminal, Write},
+    time::Duration,
+};
 
-use tokio::process::Command;
+use tokio::{process::Command, time::timeout};
 
 use crate::capture;
 
@@ -15,11 +18,17 @@ fn uid() -> String {
     unsafe { libc::geteuid() }.to_string()
 }
 
-/// None if loginctl can't run. logind answers with an error, not "no", for an
-/// account that has no session, such as one reached through sudo.
+/// None if logind can't be asked.
 pub async fn enabled() -> Option<bool> {
     let args = ["show-user", &uid(), "--property=Linger", "--value"];
-    Some(capture("loginctl", &args, 3).await? == "yes")
+    let (known, linger) = capture("loginctl", &args, 3).await?;
+    if known {
+        return Some(linger == "yes");
+    }
+    // logind also answers with an error for an account that has no session and
+    // no lingering, such as one reached through sudo. See if it answers at all.
+    let (reachable, _) = capture("loginctl", &["list-users"], 3).await?;
+    reachable.then_some(false)
 }
 
 /// Lingering applies to every service of the account, so ask before changing it.
@@ -33,12 +42,12 @@ pub async fn offer() {
          and doesn't start it at boot."
     );
     if confirm("Turn lingering on?") {
-        // polkit normally allows this for your own account without sudo.
-        let result = Command::new("loginctl")
-            .args(["enable-linger", &uid])
-            .status()
-            .await;
-        if result.is_ok_and(|status| status.success()) {
+        // polkit normally allows this for your own account without sudo. It may
+        // ask for a password first. loginctl prints the reason if it fails.
+        let mut command = Command::new("loginctl");
+        command.args(["enable-linger", &uid]).kill_on_drop(true);
+        let _ = timeout(Duration::from_secs(60), command.status()).await;
+        if enabled().await == Some(true) {
             println!("Lingering is on.");
             return;
         }
@@ -46,7 +55,7 @@ pub async fn offer() {
     println!("Lingering is still off. To turn it on, run sudo loginctl enable-linger {uid}");
 }
 
-/// Only an answer typed at the question counts. End of input means no.
+/// Only an answer typed at the question and sent with Enter counts.
 fn confirm(question: &str) -> bool {
     let stdin = io::stdin();
     if !stdin.is_terminal() {
@@ -58,6 +67,7 @@ fn confirm(question: &str) -> bool {
     print!("{question} [Y/n] ");
     let mut answer = String::new();
     io::stdout().flush().is_ok()
-        && stdin.read_line(&mut answer).is_ok_and(|bytes| bytes > 0)
+        && stdin.read_line(&mut answer).is_ok()
+        && answer.ends_with('\n')
         && ["", "y", "yes"].contains(&answer.trim().to_lowercase().as_str())
 }

@@ -70,7 +70,9 @@ impl<'a> Backend<'a> {
                 .map_err(|_| anyhow!("OAuth poll returned incomplete credentials"))?;
             account.backend_url.clone_from(&self.config.backend);
             self.save_credentials(&mut account)?;
-            println!("Account authorized.");
+            println!(
+                "Account authorized. Register this computer with grokbot-headless-rs policy ask."
+            );
             return Ok(());
         }
         bail!("OAuth sign-in timed out")

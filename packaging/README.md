@@ -69,6 +69,7 @@ whenever the commit changes, including after a squash or merge.
    work=$(mktemp -d)/grokbot-headless-rs
    packaging/stage-recipe.sh "$work"
    cd "$work"
+   version=$(sed -n 's/^pkgver=//p' PKGBUILD)
    makepkg --verifysource
    test "$(git -C grokbot-headless-rs rev-parse "v$version^{commit}")" = "$(git -C "$project" rev-parse HEAD)"
    makepkg --cleanbuild --syncdeps

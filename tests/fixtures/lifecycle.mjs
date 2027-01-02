@@ -372,17 +372,23 @@ async function exercise(api, cert) {
   assert.equal(json(settings).localToolPermission, 'never');
   await run(['check', '--local'], { fail: true }); // archive remains, entry no longer resolves
 
-  // Ctrl-D is not a yes. Enter is. Once lingering is on, login has nothing to ask.
-  assert.match(await run(['login'], { answer: '\x04' }), /\[Y\/n\] .*Lingering is still off/s);
+  // Only Enter sends a yes, so a space and then Ctrl-D twice is not one.
+  assert.match(await run(['login'], { answer: ' \x04\x04' }), /\[Y\/n\] .*Lingering is still off/s);
   assert.ok(!existsSync(linger));
+  // polkit can refuse. Report what logind says afterward, not what was asked for.
+  writeFileSync(join(home, 'polkit-refuses'), '');
+  assert.match(await run(['login'], { answer: 'y\n' }), /\[Y\/n\] .*Lingering is still off/s);
+  rmSync(join(home, 'polkit-refuses'));
   assert.match(await run(['login'], { answer: '\n' }), /\[Y\/n\] .*Lingering is on\./s);
   assert.ok(existsSync(linger));
   assert.equal(JSON.parse(await run(['status'])).lingering, true);
   assert.doesNotMatch(await run(['login'], { answer: '\n' }), /lingering/i);
-  // Without loginctl the state is unknown. Say so, and don't offer what cannot work.
-  rmSync(join(home, 'loginctl'));
+  // Without an answer from logind the state is unknown. Say so, and offer nothing.
+  writeFileSync(join(home, 'logind-down'), '');
   assert.equal(JSON.parse(await run(['status'])).lingering, null);
   assert.doesNotMatch(await run(['login'], { answer: '\n' }), /lingering/i);
+  rmSync(join(home, 'loginctl'));
+  assert.equal(JSON.parse(await run(['status'])).lingering, null);
 }
 
 const cert = join(home, 'cert.pem');
@@ -405,9 +411,11 @@ esac
   // Like logind, answer with an error for a user who has no session and no lingering.
   const uid = process.getuid();
   writeFileSync(join(home, 'loginctl'), `#!/bin/sh
+[ ! -e "$HOME/logind-down" ] || exit 1
 case "$*" in
   'show-user ${uid} --property=Linger --value') [ -e "$HOME/linger" ] && echo yes ;;
-  'enable-linger ${uid}') : > "$HOME/linger" ;;
+  'enable-linger ${uid}') [ ! -e "$HOME/polkit-refuses" ] && : > "$HOME/linger" ;;
+  list-users) ;;
   *) exit 1 ;;
 esac
 `, { mode: 0o755 });
