@@ -3,14 +3,17 @@
 
   box.py up NAME [ubuntu|omarchy]       build the image if needed, start the box, wait for SSH
   box.py paste NAME HEADING:N|FILE...   paste README sh blocks (or files) into one interactive shell
-  box.py run NAME COMMAND               run one command as the box's user
+  box.py run NAME COMMAND               log in over SSH and run one command
+  box.py peek NAME COMMAND              run one command as the same user without logging in
   box.py copy NAME FILE                 copy a local file to /tmp in the box
-  box.py reboot NAME                    restart it, then report the user service before anyone logs in
+  box.py disconnect NAME                log in and out, wait 15 seconds, then report the user service
+  box.py reboot NAME                    restart the box, then report the user service before anyone logs in
   box.py down NAME                      remove the box
 
-`paste` sends each block with bracketed paste, as a terminal does, answers package
-prompts with Enter, and fails on a non-zero status or on any command that failed
+`paste` sends each block with bracketed paste, as a terminal does, answers package prompts
+and `[Y/n]` with Enter, and fails on a non-zero status or on any command that failed
 along the way. Transcripts go to /tmp/verify-grokbot-headless-rs/NAME/ and survive `down`.
+`disconnect` and `reboot` print PASS or FAIL and exit 1 on FAIL. Both fail while lingering is off.
 Set ARCH=arm64 for `up` to test the ARM archive. On an x86_64 host that needs QEMU and is slow.
 """
 import fcntl, os, platform, pty, re, select, signal, struct, subprocess, sys, termios, time
@@ -59,6 +62,12 @@ def ssh(name, tty=False):
     return ["ssh", *(["-tt"] if tty else []), "-i", str(ROOT / name / "key"), "-p", port, "-o", "IdentitiesOnly=yes",
             "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR",
             "-o", "ConnectTimeout=3", f"{USER}@127.0.0.1"]
+
+
+def peek(name):
+    # Every login starts the user manager, and with it the enabled service, even with lingering off.
+    # `systemctl --user -M USER@` is a login too, and so is `su` or `runuser` on some distributions.
+    return ["podman", "exec", "-u", USER, container(name), "bash", "-c", 'export XDG_RUNTIME_DIR=/run/user/$UID; eval "$1"', "bash"]
 
 
 def up(name, kind="ubuntu"):
@@ -150,21 +159,48 @@ def paste(name, *specs):
     sys.exit(0 if good else 1)
 
 
-def reboot(name):
-    def show(prop):
-        return sh("podman", "exec", container(name), "systemctl", "--user", "-M", f"{USER}@", "show",
-                  "grokbot-headless-rs.service", "-p", prop, "--value").stdout.strip()
-    before = show("MainPID")
-    subprocess.run(["podman", "restart", "-t", "10", container(name)], check=True, stdout=subprocess.DEVNULL)
-    for _ in range(60):
-        if show("ActiveState") == "active":
-            break
+def service(name, prop):
+    return sh(*peek(name), f"systemctl --user show grokbot-headless-rs.service -P {prop}").stdout.strip()
+
+
+def logins(name):
+    sessions = sh(*peek(name), "loginctl list-sessions --no-legend", check=True).stdout
+    return sum("manager" not in line for line in sessions.splitlines())
+
+
+def report(name, when, pid=None):
+    """Say whether the service runs with nobody logged in, as the same process if `pid` is given."""
+    state, now, count = service(name, "ActiveState"), service(name, "MainPID"), logins(name)
+    linger = sh(*peek(name), f"test -e /var/lib/systemd/linger/{USER}").returncode == 0
+    # With lingering off, the service can only run because of another login, and systemd will stop it again.
+    good = state == "active" and linger and not count and pid in (None, now)
+    found = f"{state}, pid {now}" if state else f"not running, {USER} has no user manager"
+    print(f"{'PASS' if good else 'FAIL'} {when}: {found}, {count} login sessions, lingering {'on' if linger else 'off'}")
+    sys.exit(0 if good else 1)
+
+
+def disconnect(name):
+    # With lingering off, this login starts the service. Wait for that before reading its PID.
+    before = sh(*ssh(name), "systemctl --user is-system-running --wait >/dev/null; "
+                "systemctl --user show grokbot-headless-rs.service -P MainPID", check=True).stdout.strip()
+    print(f"logged in: pid {before}", flush=True)
+    # logind stops the user manager 10 seconds after the last session ends.
+    quiet, limit = time.time(), time.time() + 60
+    while time.time() < quiet + 15:
+        if logins(name):
+            quiet = time.time()
+        if time.time() > limit:
+            sys.exit("FAIL a login session stayed open")
         time.sleep(0.5)
-    sessions = sh("podman", "exec", container(name), "loginctl", "list-sessions", "--no-legend").stdout
-    logins = sum("manager" not in line for line in sessions.splitlines())
-    state = show("ActiveState")
-    print(f"before: pid {before}. after restart: {state}, pid {show('MainPID')}, {logins} login sessions")
-    sys.exit(0 if state == "active" and not logins else 1)
+    report(name, "15 seconds after logout", before)
+
+
+def reboot(name):
+    subprocess.run(["podman", "restart", "-t", "10", container(name)], check=True, stdout=subprocess.DEVNULL)
+    limit = time.time() + 30
+    while service(name, "ActiveState") != "active" and time.time() < limit:
+        time.sleep(0.5)
+    report(name, "after restart")
 
 
 def main():
@@ -172,7 +208,9 @@ def main():
     if action == "up": up(*args)
     elif action == "paste": paste(*args)
     elif action == "run": sys.exit(subprocess.run([*ssh(args[0]), args[1]]).returncode)
+    elif action == "peek": sys.exit(subprocess.run([*peek(args[0]), args[1]]).returncode)
     elif action == "copy": sys.exit(subprocess.run(["podman", "cp", args[1], f"{container(args[0])}:/tmp/"]).returncode)
+    elif action == "disconnect": disconnect(*args)
     elif action == "reboot": reboot(*args)
     elif action == "down": subprocess.run(["podman", "rm", "-f", "-t", "2", container(args[0])], check=True, stdout=subprocess.DEVNULL)
     else: sys.exit(__doc__)

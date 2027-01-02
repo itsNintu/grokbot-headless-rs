@@ -4,7 +4,7 @@ A user signs in through a one-time browser link, registers the computer by setti
 
 ## Sub-features
 
-- `login` shows a one-time link and waits for authorization.
+- `login` shows a one-time link and waits for authorization. If lingering is off, it then offers to turn it on.
 - `policy` registers the computer and sets approvals.
 - `check` proves that runtime credentials can be issued.
 
@@ -22,5 +22,6 @@ Preconditions: `"$binary" check --local` exits 0.
 ## Gotchas
 
 - `login` refuses redirected output. Use a terminal.
+- `drive.mjs` hides `loginctl`, so `login` doesn't ask about lingering there. [Start at boot](start-at-boot.md) covers the question.
 - The link is private. Never save it. `box.py` redacts it.
 - `login` needs neither Grok Bot nor Electron. `policy` and `check` need both.

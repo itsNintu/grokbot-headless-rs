@@ -14,10 +14,11 @@ Use this index to pick what to drive, then follow the matching file.
 - `box.py paste NAME "Heading:N"` runs the Nth `sh` block under that README heading, unchanged. Blocks in one `paste` call share a shell, which the README's `$binary` variable relies on.
 - Set `LIMIT` to a longer timeout in seconds for builds. The default is 60.
 - A pass needs status 0 and no failed command along the way.
+- "Release binary:1" downloads the published release. To test your own build, send the binary and `grokbot-headless-rs.service` to the box with `box.py copy`. Then replace that block with a file that contains `cd /tmp && binary=grokbot-headless-rs`.
 
 ## Features
 
 - [Install](install.md) covers the release binary, the Arch package and source builds.
 - [Sign in and register](sign-in-and-register.md) covers login, policy and the full check.
 - [Supervise the daemon](supervise-daemon.md) covers running, status, a clean stop and logout.
-- [Start at boot](start-at-boot.md) covers the user unit, lingering and a restart with no login.
+- [Start at boot](start-at-boot.md) covers the user unit, lingering, the last logout and a restart with no login.
