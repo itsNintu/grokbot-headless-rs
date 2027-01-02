@@ -1,5 +1,5 @@
 // The server and fake Electron process use Node built-ins only. Every command
-// runs with an isolated home, a fake systemctl and an explicit environment.
+// runs with an isolated home, fake systemd commands and an explicit environment.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -27,6 +27,7 @@ const settings = join(root, 'settings.json');
 const descriptor = join(root, 'local-exec-daemon-credential.json');
 const discovery = join(root, 'local-exec-daemon.json');
 const heartbeat = join(root, 'local-exec-supervisor.json');
+const linger = join(home, 'linger');
 const json = path => JSON.parse(readFileSync(path, 'utf8'));
 const mode = path => statSync(path).mode & 0o777;
 const sha256 = text => createHash('sha256').update(text);
@@ -158,7 +159,7 @@ async function measureIdle({ child, exit }) {
 }
 
 async function exercise(api, cert) {
-  // Keep the real systemctl unreachable even if the shim cannot execute.
+  // Keep the real systemctl and loginctl unreachable even if a shim cannot execute.
   const env = {
     HOME: home, PATH: home, CLI: cli, SSL_CERT_FILE: cert,
     GROK_BOT_BINARY: app, GROK_BOT_DAEMON_SCRIPT: script,
@@ -166,20 +167,26 @@ async function exercise(api, cert) {
     DISPLAY: ':99', WAYLAND_DISPLAY: 'wayland-test',
   };
 
-  function start(args, tty = false) {
+  function start(args, answer) {
     // Give only interactive login a terminal. Discard the typescript.
+    const tty = answer !== undefined;
     const child = spawn(tty ? '/usr/bin/script' : cli, tty ? ['-qec', 'exec "$CLI" login', '/dev/null'] : args,
-      { env, detached: true, stdio: ['ignore', 'pipe', 'pipe'], timeout: measuring ? 90_000 : 45_000, killSignal: 'SIGKILL' });
+      { env, detached: true, stdio: [tty ? 'pipe' : 'ignore', 'pipe', 'pipe'], timeout: measuring ? 90_000 : 45_000, killSignal: 'SIGKILL' });
     let stdout = '', stderr = '';
-    child.stdout.on('data', chunk => { stdout += chunk; });
+    // Press Enter early, as people do while they wait for the browser, then answer the question.
+    const typing = [[/Waiting for authorization/, '\n'], [/\[Y\/n\] /, answer]];
+    child.stdout.on('data', chunk => {
+      stdout += chunk;
+      if (tty && typing[0]?.[0].test(stdout)) child.stdin.write(typing.shift()[1]);
+    });
     child.stderr.on('data', chunk => { stderr += chunk; });
     const exit = once(child, 'close').then(([code]) => ({ code, stdout, stderr }));
     return { child, exit };
   }
-  async function run(args, { fail = false, tty = false } = {}) {
-    const { code, stdout, stderr } = await start(args, tty).exit;
+  async function run(args, { fail = false, answer } = {}) {
+    const { code, stdout, stderr } = await start(args, answer).exit;
     noSecrets(stderr);
-    noSecrets(tty ? stdout.replace(/https:\/\/\S+/, '') : stdout);
+    noSecrets(answer === undefined ? stdout : stdout.replace(/https:\/\/\S+/, ''));
     assert.ok(code !== null && (code !== 0) === fail, args.join(' ') + ' unexpected exit ' + code);
     return stdout;
   }
@@ -202,7 +209,12 @@ async function exercise(api, cert) {
   await run(['login'], { fail: true }); // no one-time links in redirected output
   assert.equal(calls.length, 0);
 
-  const output = await run(['login'], { tty: true });
+  // Without lingering, systemd stops the service at logout. Change it only after a yes,
+  // and never take an Enter pressed before the question as one.
+  const output = await run(['login'], { answer: 'n\n' });
+  assert.match(output, /Lingering is off.*\[Y\/n\] .*Lingering is still off.*sudo loginctl enable-linger \d+/s);
+  assert.ok(!existsSync(linger));
+  assert.equal(JSON.parse(await run(['status'])).lingering, false);
   const link = new URL(output.match(/https:\/\/\S+/)[0]);
   assert.ok(link.origin === api && link.pathname === '/loginDeepControl');
   assert.equal(link.searchParams.get('mode'), 'login');
@@ -359,6 +371,18 @@ async function exercise(api, cert) {
   assert.equal(json(machine).machineId, machineId);
   assert.equal(json(settings).localToolPermission, 'never');
   await run(['check', '--local'], { fail: true }); // archive remains, entry no longer resolves
+
+  // Ctrl-D is not a yes. Enter is. Once lingering is on, login has nothing to ask.
+  assert.match(await run(['login'], { answer: '\x04' }), /\[Y\/n\] .*Lingering is still off/s);
+  assert.ok(!existsSync(linger));
+  assert.match(await run(['login'], { answer: '\n' }), /\[Y\/n\] .*Lingering is on\./s);
+  assert.ok(existsSync(linger));
+  assert.equal(JSON.parse(await run(['status'])).lingering, true);
+  assert.doesNotMatch(await run(['login'], { answer: '\n' }), /lingering/i);
+  // Without loginctl the state is unknown. Say so, and don't offer what cannot work.
+  rmSync(join(home, 'loginctl'));
+  assert.equal(JSON.parse(await run(['status'])).lingering, null);
+  assert.doesNotMatch(await run(['login'], { answer: '\n' }), /lingering/i);
 }
 
 const cert = join(home, 'cert.pem');
@@ -374,6 +398,16 @@ try {
 case "$2" in
   is-active) echo active ;;
   stop) : > "$HOME/service-stop" ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o755 });
+
+  // Like logind, answer with an error for a user who has no session and no lingering.
+  const uid = process.getuid();
+  writeFileSync(join(home, 'loginctl'), `#!/bin/sh
+case "$*" in
+  'show-user ${uid} --property=Linger --value') [ -e "$HOME/linger" ] && echo yes ;;
+  'enable-linger ${uid}') : > "$HOME/linger" ;;
   *) exit 1 ;;
 esac
 `, { mode: 0o755 });

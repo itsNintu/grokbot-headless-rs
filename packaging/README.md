@@ -9,6 +9,9 @@ also be installed separately. Omarchy's
 [grok-bot recipe](https://github.com/omacom/omarchy-pkgs/tree/master/pkgbuilds/grok-bot)
 ships the application at the default location.
 
+Every user enables the service and lingering for their own account. The package
+changes neither setting. Its `.install` file prints the commands to run.
+
 The package uses the distribution's native Rust target on x86_64 and aarch64.
 The CLI uses the system CA store. OpenSSL creates a disposable certificate
 during tests. CI also builds static musl executables for x86_64 and aarch64,
@@ -83,8 +86,8 @@ whenever the commit changes, including after a squash or merge.
 Once the package is in Omarchy, its sync follows this repository's stable
 `vX.Y.Z` tags and opens the pull request for a new version and checksum itself.
 Open one by hand for the first submission, or to change anything else in the
-recipe, such as a dependency. Keep the copy in this repository the same apart
-from the checksum.
+recipe, such as a dependency or the `.install` file. Keep the copy in this
+repository the same apart from the checksum.
 
 Follow the [Omarchy package contributor guide](https://github.com/omacom/omarchy-pkgs#contribute-a-package).
 Fork `omacom/omarchy-pkgs`, clone your fork, and run the following from its root
@@ -96,7 +99,7 @@ git pull --ff-only
 git switch -c update-grokbot-headless-rs
 pkg=pkgbuilds/grokbot-headless-rs
 install -Dm644 "$work/.omarchy/package.json" "$pkg/.omarchy/package.json"
-cp "$work/PKGBUILD" "$pkg/"
+cp "$work/PKGBUILD" "$work/grokbot-headless-rs.install" "$pkg/"
 bin/release-owners grokbot-headless-rs
 python helpers/upstream-watch.py validate "$pkg"
 python helpers/upstream-watch.py check "$pkg"

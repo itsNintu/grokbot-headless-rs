@@ -104,7 +104,7 @@ jobs:
           git -C grokbot-headless-rs tag -f "v$version" "$commit"
           makepkg --holdver --geninteg | diff -u <(grep '^sha256sums=' PKGBUILD) -
           makepkg --holdver --noconfirm
-          for path in usr/bin/grokbot-headless-rs usr/lib/systemd/user/grokbot-headless-rs.service \
+          for path in .INSTALL usr/bin/grokbot-headless-rs usr/lib/systemd/user/grokbot-headless-rs.service \
                       usr/share/{licenses/grokbot-headless-rs/LICENSE,doc/grokbot-headless-rs/README.md}; do
             bsdtar -tf grokbot-headless-rs-[0-9]*.pkg.tar.zst "$path"
           done

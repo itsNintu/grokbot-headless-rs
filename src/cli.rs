@@ -12,7 +12,11 @@ pub enum Action {
 }
 
 const COMMANDS: &[(&str, &str, &str)] = &[
-    ("login", "", "Show a private sign-in link on this terminal."),
+    (
+        "login",
+        "",
+        "Show a private sign-in link on this terminal. Then offer to keep the service running after logout.",
+    ),
     (
         "run",
         "",

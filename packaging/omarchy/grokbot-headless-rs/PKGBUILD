@@ -14,6 +14,7 @@ optdepends=(
 )
 makedepends=('cargo' 'git')
 checkdepends=('nodejs' 'openssl' 'util-linux')
+install=$pkgname.install
 # Cargo controls Rust LTO and stripping. Avoid GCC LTO on bundled C objects.
 options=('!debug' '!lto')
 source=("$pkgname::git+$url.git#tag=v$pkgver")

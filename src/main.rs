@@ -2,6 +2,7 @@ mod app;
 mod backend;
 mod cli;
 mod config;
+mod linger;
 mod protocol;
 mod state;
 mod supervisor;
@@ -41,10 +42,11 @@ async fn compatible_version(config: &Config) -> Result<String> {
         .context(NeedsAttention("Grok Bot compatibility check failed"))
 }
 
-async fn systemctl(action: &str, seconds: u64) -> Option<String> {
-    let mut command = Command::new("systemctl");
+/// Trimmed stdout, whatever the exit status. None if the command can't run in time.
+async fn capture(program: &str, args: &[&str], seconds: u64) -> Option<String> {
+    let mut command = Command::new(program);
     command
-        .args(["--user", action, SERVICE])
+        .args(args)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true);
@@ -67,7 +69,7 @@ async fn status(config: &Config, state: &State) -> Result<Value> {
     let descriptor = state::read::<Value>(&state.descriptor)?.unwrap_or_default();
     let computer_expiry = protocol::number(&descriptor["userComputer"]["expiresAtMs"]);
     let daemon_expiry = protocol::number(&descriptor["expiresAtMs"]);
-    let service = systemctl("is-active", 3).await;
+    let service = capture("systemctl", &["--user", "is-active", SERVICE], 3).await;
     let service = service
         .as_deref()
         .filter(|s| {
@@ -94,12 +96,13 @@ async fn status(config: &Config, state: &State) -> Result<Value> {
         "daemonCredentialExpiresAtMs": daemon_expiry,
         "dataRoot": config.data_root,
         "serviceState": service,
+        "lingering": linger::enabled().await,
     }))
 }
 
 async fn logout(config: &Config, state: &State) -> Result<()> {
     // A direct run or absent user manager may not be visible to systemctl.
-    systemctl("stop", 20).await;
+    capture("systemctl", &["--user", "stop", SERVICE], 20).await;
     let _supervisor = state.lock_supervisor()?;
     let _account = state.lock_account()?;
     ensure!(
@@ -122,7 +125,11 @@ async fn execute(action: Action) -> Result<()> {
     let config = Config::load()?;
     let state = State::new(&config);
     match action {
-        Action::Login => Backend::new(&config, &state)?.login().await?,
+        Action::Login => {
+            Backend::new(&config, &state)?.login().await?;
+            linger::offer().await;
+            println!("Next, register this computer with {NAME} policy ask");
+        }
         Action::Run => supervisor::run(&config, &state).await?,
         Action::Status => println!("{:#}", status(&config, &state).await?),
         Action::Check { local } => {

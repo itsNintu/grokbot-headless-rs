@@ -147,6 +147,11 @@ Open the one-time link in a browser, finish signing in, and wait for the CLI
 to confirm authorization. Login uses OAuth with PKCE. Redirected output is
 refused to keep the link out of logs. Avoid recorded terminal sessions.
 
+**Turn lingering on when `login` offers to**, unless Grok Bot should run only
+while you are logged in. Without lingering, systemd stops your services shortly
+after your last SSH session closes and doesn't start them at boot. The setting
+applies to all user services of this account.
+
 **Register the machine** by setting its policy. Only the `policy` command
 registers the computer and synchronizes the backend permission. Then check
 that the service can issue both runtime credentials.
@@ -156,20 +161,19 @@ grokbot-headless-rs policy ask
 grokbot-headless-rs check
 ```
 
-After both commands succeed, enable the unit and lingering. Lingering starts
-your user manager at boot and keeps it running after logout.
+After both commands succeed, start the service and enable it at boot.
 
 ```sh
 systemctl --user daemon-reload
 systemctl --user enable --now grokbot-headless-rs.service
-sudo loginctl enable-linger "$USER"
-loginctl show-user "$USER" -p Linger
 grokbot-headless-rs status
 ```
 
-Expect `Linger=yes`, `serviceState` of `active`, and `daemonAlive` of `true`
-once the daemon publishes its PID. After reboot, check the service start
-time in the journal to confirm startup before an interactive login.
+Expect `lingering` of `true`, `serviceState` of `active`, and `daemonAlive` of
+`true` once the daemon publishes its PID. If `lingering` is `false`, run
+`loginctl enable-linger "$USER"`. Some systems allow that only with `sudo`.
+After reboot, check the service start time in the journal to confirm startup
+before an interactive login.
 
 ## Operations
 
@@ -178,7 +182,7 @@ time in the journal to confirm startup before an interactive login.
 | `grokbot-headless-rs check --local` | Checks the executable and archive, resolves the daemon entry point and reads the actual installed version. No account or network required. |
 | `grokbot-headless-rs check` | Also validates account credentials, refreshes them as needed and writes a fresh pair of runtime credentials. Sends no tool request. |
 | `grokbot-headless-rs run` | Supervises the daemon in the foreground. Stop the unit first. Ctrl-C or SIGTERM shuts it down. |
-| `grokbot-headless-rs status` | Prints JSON with machine label and ID, discovered PID and liveness, policy, credential expiries in Unix milliseconds, data root and systemd state. |
+| `grokbot-headless-rs status` | Prints JSON with machine label and ID, discovered PID and liveness, policy, credential expiries in Unix milliseconds, data root, systemd state and lingering. |
 | `grokbot-headless-rs logout` | Stops the user service and deletes local credentials and runtime discovery files. Identity and policy remain. Stop a foreground supervisor first. |
 
 ```sh
@@ -202,7 +206,9 @@ handle SIGTERM before forced termination.
 `status` checks the discovered PID's script argument in `/proc` to reject
 stale records after PID reuse. Confirm the computer shows **Connected** in
 Grok Bot separately. `serviceState` can be
-`unknown` if the systemd user manager is unavailable. For sign-in problems,
+`unknown` if the systemd user manager is unavailable, and `lingering` is `null`
+if `loginctl` can't run. If the service keeps stopping when you log out, check
+that `lingering` is `true`. For sign-in problems,
 stop the unit, run `login` again and repeat registration and the full check.
 
 **Before switching accounts**, run
@@ -374,7 +380,7 @@ binary or source install, remove `~/.local/bin/grokbot-headless-rs` and
 `~/.config/systemd/user/grokbot-headless-rs.service`. Then run
 `systemctl --user daemon-reload`. To purge identity, policy and residual
 state too, remove the two controller directories listed above. Only run
-`sudo loginctl disable-linger "$USER"` if no other service needs lingering.
+`loginctl disable-linger "$USER"` if no other service needs lingering.
 The official Grok Bot application remains installed.
 
 ## License and affiliation
