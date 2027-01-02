@@ -167,26 +167,20 @@ async function exercise(api, cert) {
     DISPLAY: ':99', WAYLAND_DISPLAY: 'wayland-test',
   };
 
-  function start(args, answer) {
+  function start(args, tty = false) {
     // Give only interactive login a terminal. Discard the typescript.
-    const tty = answer !== undefined;
     const child = spawn(tty ? '/usr/bin/script' : cli, tty ? ['-qec', 'exec "$CLI" login', '/dev/null'] : args,
-      { env, detached: true, stdio: [tty ? 'pipe' : 'ignore', 'pipe', 'pipe'], timeout: measuring ? 90_000 : 45_000, killSignal: 'SIGKILL' });
+      { env, detached: true, stdio: ['ignore', 'pipe', 'pipe'], timeout: measuring ? 90_000 : 45_000, killSignal: 'SIGKILL' });
     let stdout = '', stderr = '';
-    // Press Enter early, as people do while they wait for the browser, then answer the question.
-    const typing = [[/Waiting for authorization/, '\n'], [/\[Y\/n\] /, answer]];
-    child.stdout.on('data', chunk => {
-      stdout += chunk;
-      if (tty && typing[0]?.[0].test(stdout)) child.stdin.write(typing.shift()[1]);
-    });
+    child.stdout.on('data', chunk => { stdout += chunk; });
     child.stderr.on('data', chunk => { stderr += chunk; });
     const exit = once(child, 'close').then(([code]) => ({ code, stdout, stderr }));
     return { child, exit };
   }
-  async function run(args, { fail = false, answer } = {}) {
-    const { code, stdout, stderr } = await start(args, answer).exit;
+  async function run(args, { fail = false, tty = false } = {}) {
+    const { code, stdout, stderr } = await start(args, tty).exit;
     noSecrets(stderr);
-    noSecrets(answer === undefined ? stdout : stdout.replace(/https:\/\/\S+/, ''));
+    noSecrets(tty ? stdout.replace(/https:\/\/\S+/, '') : stdout);
     assert.ok(code !== null && (code !== 0) === fail, args.join(' ') + ' unexpected exit ' + code);
     return stdout;
   }
@@ -209,10 +203,9 @@ async function exercise(api, cert) {
   await run(['login'], { fail: true }); // no one-time links in redirected output
   assert.equal(calls.length, 0);
 
-  // Without lingering, systemd stops the service at logout. Change it only after a yes,
-  // and never take an Enter pressed before the question as one.
-  const output = await run(['login'], { answer: 'n\n' });
-  assert.match(output, /Lingering is off.*\[Y\/n\] .*Lingering is still off.*sudo loginctl enable-linger \d+/s);
+  // Without lingering, systemd stops the service at logout. Say so, and leave the setting alone.
+  const output = await run(['login'], { tty: true });
+  assert.match(output, new RegExp(`Lingering is off.* run loginctl enable-linger ${process.getuid()}\\s`, 's'));
   assert.ok(!existsSync(linger));
   assert.equal(JSON.parse(await run(['status'])).lingering, false);
   const link = new URL(output.match(/https:\/\/\S+/)[0]);
@@ -372,21 +365,13 @@ async function exercise(api, cert) {
   assert.equal(json(settings).localToolPermission, 'never');
   await run(['check', '--local'], { fail: true }); // archive remains, entry no longer resolves
 
-  // Only Enter sends a yes, so a space and then Ctrl-D twice is not one.
-  assert.match(await run(['login'], { answer: ' \x04\x04' }), /\[Y\/n\] .*Lingering is still off/s);
-  assert.ok(!existsSync(linger));
-  // polkit can refuse. Report what logind says afterward, not what was asked for.
-  writeFileSync(join(home, 'polkit-refuses'), '');
-  assert.match(await run(['login'], { answer: 'y\n' }), /\[Y\/n\] .*Lingering is still off/s);
-  rmSync(join(home, 'polkit-refuses'));
-  assert.match(await run(['login'], { answer: '\n' }), /\[Y\/n\] .*Lingering is on\./s);
-  assert.ok(existsSync(linger));
+  writeFileSync(linger, '');
   assert.equal(JSON.parse(await run(['status'])).lingering, true);
-  assert.doesNotMatch(await run(['login'], { answer: '\n' }), /lingering/i);
-  // Without an answer from logind the state is unknown. Say so, and offer nothing.
+  assert.doesNotMatch(await run(['login'], { tty: true }), /lingering/i);
+  // Without an answer from logind the state is unknown, so give no advice.
   writeFileSync(join(home, 'logind-down'), '');
   assert.equal(JSON.parse(await run(['status'])).lingering, null);
-  assert.doesNotMatch(await run(['login'], { answer: '\n' }), /lingering/i);
+  assert.doesNotMatch(await run(['login'], { tty: true }), /lingering/i);
   rmSync(join(home, 'loginctl'));
   assert.equal(JSON.parse(await run(['status'])).lingering, null);
 }
@@ -409,12 +394,11 @@ esac
 `, { mode: 0o755 });
 
   // Like logind, answer with an error for a user who has no session and no lingering.
-  const uid = process.getuid();
   writeFileSync(join(home, 'loginctl'), `#!/bin/sh
 [ ! -e "$HOME/logind-down" ] || exit 1
 case "$*" in
-  'show-user ${uid} --property=Linger --value') [ -e "$HOME/linger" ] && echo yes ;;
-  'enable-linger ${uid}') [ ! -e "$HOME/polkit-refuses" ] && : > "$HOME/linger" ;;
+  'show-user ${process.getuid()} --property=Linger --value') [ -e "$HOME/linger" ] && echo yes ;;
+  'enable-linger'*) : > "$HOME/linger" ;;
   list-users) ;;
   *) exit 1 ;;
 esac

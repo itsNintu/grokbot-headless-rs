@@ -147,11 +147,6 @@ Open the one-time link in a browser, finish signing in, and wait for the CLI
 to confirm authorization. Login uses OAuth with PKCE. Redirected output is
 refused to keep the link out of logs. Avoid recorded terminal sessions.
 
-**Turn lingering on when `login` offers to**, unless Grok Bot should run only
-while you are logged in. Without lingering, systemd stops your services shortly
-after your last SSH session closes and doesn't start them at boot. The setting
-applies to all user services of this account.
-
 **Register the machine** by setting its policy. Only the `policy` command
 registers the computer and synchronizes the backend permission. Then check
 that the service can issue both runtime credentials.
@@ -161,17 +156,20 @@ grokbot-headless-rs policy ask
 grokbot-headless-rs check
 ```
 
-After both commands succeed, start the service and enable it at boot.
+After both commands succeed, enable the unit and lingering. Without lingering,
+systemd stops your services shortly after your last SSH session closes and
+doesn't start them at boot. The setting covers all user services of the account.
 
 ```sh
 systemctl --user daemon-reload
 systemctl --user enable --now grokbot-headless-rs.service
+loginctl enable-linger "$USER"
 grokbot-headless-rs status
 ```
 
 Expect `lingering` of `true`, `serviceState` of `active`, and `daemonAlive` of
-`true` once the daemon publishes its PID. If `lingering` is `false`, run
-`loginctl enable-linger "$USER"`. Some systems allow that only with `sudo`.
+`true` once the daemon publishes its PID. If `loginctl` says `Access denied`,
+for example because polkit isn't installed, run that line with `sudo` instead.
 After reboot, check the service start time in the journal to confirm startup
 before an interactive login.
 

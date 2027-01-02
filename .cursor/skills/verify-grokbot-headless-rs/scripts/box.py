@@ -10,8 +10,8 @@
   box.py reboot NAME                    restart the box, then report the user service before anyone logs in
   box.py down NAME                      remove the box
 
-`paste` sends each block with bracketed paste, as a terminal does, answers package prompts
-and `[Y/n]` with Enter, and fails on a non-zero status or on any command that failed
+`paste` sends each block with bracketed paste, as a terminal does, answers package
+prompts with Enter, and fails on a non-zero status or on any command that failed
 along the way. Transcripts go to /tmp/verify-grokbot-headless-rs/NAME/ and survive `down`.
 `disconnect` and `reboot` print PASS or FAIL and exit 1 on FAIL. Both fail while lingering is off.
 Set ARCH=arm64 for `up` to test the ARM archive. On an x86_64 host that needs QEMU and is slow.

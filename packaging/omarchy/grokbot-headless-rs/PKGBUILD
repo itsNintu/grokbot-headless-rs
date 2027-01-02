@@ -11,6 +11,7 @@ depends=('ca-certificates' 'glibc' 'libgcc' 'systemd')
 optdepends=(
   'grok-bot: provides the official application and daemon required to run the service'
   'electron: runs the daemon when the app lacks Node mode (a versioned Electron also works)'
+  'polkit: lets users turn on lingering without sudo'
 )
 makedepends=('cargo' 'git')
 checkdepends=('nodejs' 'openssl' 'util-linux')

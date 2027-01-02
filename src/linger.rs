@@ -4,13 +4,6 @@
 //! none at boot, unless lingering is on for the account. logind owns that
 //! setting, so ask it each time and never store a copy.
 
-use std::{
-    io::{self, IsTerminal, Write},
-    time::Duration,
-};
-
-use tokio::{process::Command, time::timeout};
-
 use crate::capture;
 
 fn uid() -> String {
@@ -31,43 +24,14 @@ pub async fn enabled() -> Option<bool> {
     reachable.then_some(false)
 }
 
-/// Lingering applies to every service of the account, so ask before changing it.
-pub async fn offer() {
-    if enabled().await != Some(false) {
-        return;
+/// Lingering covers every service of the account, so leave the change to the user.
+/// Don't ask here. A script that relays the sign-in link has nobody to answer.
+pub async fn advise() {
+    if enabled().await == Some(false) {
+        println!(
+            "Lingering is off for this account, so systemd stops Grok Bot when you log out \
+             and doesn't start it at boot. To change that, run loginctl enable-linger {}",
+            uid()
+        );
     }
-    let uid = uid();
-    println!(
-        "Lingering is off for this account, so systemd stops Grok Bot when you log out \
-         and doesn't start it at boot."
-    );
-    if confirm("Turn lingering on?") {
-        // polkit normally allows this for your own account without sudo. It may
-        // ask for a password first. loginctl prints the reason if it fails.
-        let mut command = Command::new("loginctl");
-        command.args(["enable-linger", &uid]).kill_on_drop(true);
-        let _ = timeout(Duration::from_secs(60), command.status()).await;
-        if enabled().await == Some(true) {
-            println!("Lingering is on.");
-            return;
-        }
-    }
-    println!("Lingering is still off. To turn it on, run sudo loginctl enable-linger {uid}");
-}
-
-/// Only an answer typed at the question and sent with Enter counts.
-fn confirm(question: &str) -> bool {
-    let stdin = io::stdin();
-    if !stdin.is_terminal() {
-        return false;
-    }
-    // Drop keys pressed while waiting for the browser, such as Enter.
-    // SAFETY: tcflush takes a descriptor and a constant, and only fails with an error code.
-    unsafe { libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH) };
-    print!("{question} [Y/n] ");
-    let mut answer = String::new();
-    io::stdout().flush().is_ok()
-        && stdin.read_line(&mut answer).is_ok()
-        && answer.ends_with('\n')
-        && ["", "y", "yes"].contains(&answer.trim().to_lowercase().as_str())
 }

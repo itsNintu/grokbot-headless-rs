@@ -129,7 +129,7 @@ async fn execute(action: Action) -> Result<()> {
     match action {
         Action::Login => {
             Backend::new(&config, &state)?.login().await?;
-            linger::offer().await;
+            linger::advise().await;
         }
         Action::Run => supervisor::run(&config, &state).await?,
         Action::Status => println!("{:#}", status(&config, &state).await?),
