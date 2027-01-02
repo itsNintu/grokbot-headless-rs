@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Generate submission files for the current commit without creating a tag.
+# Copy the Omarchy recipe for the current commit, with its checksum, without creating a tag.
 set -euo pipefail
 
 if [[ $# != 1 ]]; then
@@ -16,9 +16,8 @@ sum=${sum%% *}
 [[ $sum =~ ^[a-f0-9]{64}$ ]]
 
 mkdir -- "$1"
+git -C "$repo" archive "$commit:packaging/omarchy/grokbot-headless-rs" | tar -x -C "$1"
 cd -- "$1"
-git -C "$repo" show "$commit:packaging/aur/PKGBUILD" |
-  sed "s/^sha256sums=('SKIP')$/sha256sums=('$sum')/" > PKGBUILD
+sed -i "s/^sha256sums=('SKIP')$/sha256sums=('$sum')/" PKGBUILD
 grep -Fxq "sha256sums=('$sum')" PKGBUILD
-makepkg --printsrcinfo > .SRCINFO
-echo "Staged PKGBUILD and .SRCINFO for $commit in $PWD"
+echo "Staged the recipe for $commit in $PWD"

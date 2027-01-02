@@ -86,22 +86,20 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Check both recipes and package the proposed revision
+      - name: Package the proposed revision with the Omarchy recipe
         shell: bash
         run: |
           useradd --create-home builder
           cp -a . /home/builder/project
           chown -R builder:builder /home/builder/project
           runuser -u builder -- bash -eo pipefail <<'BUILD'
-          cd /home/builder/project/packaging/aur
-          cmp PKGBUILD ../omarchy/grokbot-headless-rs/PKGBUILD
-          makepkg --printsrcinfo | diff -u .SRCINFO -
-          # Use makepkg's source cache so a PR needs no published tag.
-          project=$(git rev-parse --show-toplevel)
-          commit=$(git rev-parse HEAD)
-          ../stage-aur.sh /home/builder/candidate
+          project=/home/builder/project
+          commit=$(git -C "$project" rev-parse HEAD)
+          "$project/packaging/stage-recipe.sh" /home/builder/candidate
           cd /home/builder/candidate
           version=$(sed -n 's/^pkgver=//p' PKGBUILD)
+          grep -Fx "version = \"$version\"" "$project/Cargo.toml"
+          # Use makepkg's source cache so a PR needs no published tag.
           git clone --mirror "$project" grokbot-headless-rs
           git -C grokbot-headless-rs tag -f "v$version" "$commit"
           makepkg --holdver --geninteg | diff -u <(grep '^sha256sums=' PKGBUILD) -

@@ -85,8 +85,8 @@ shadowing the packaged files.
 ### Arch and Omarchy package
 
 The Omarchy package is [waiting for review](https://github.com/omacom/omarchy-pkgs/pull/7441),
-so `pacman` can't download it yet. There is no AUR package. Until the Omarchy
-package is merged, build it from this repository as a user with sudo access.
+so `pacman` can't download it yet. Until it is merged, build it from this
+repository as a user with sudo access.
 
 ```sh
 sudo pacman -S --needed base-devel git
@@ -123,7 +123,7 @@ binary=target/x86_64-unknown-linux-musl/release/grokbot-headless-rs
 ```
 
 **Native build.** Use this for the distribution toolchain or another CPU
-architecture. Both Arch package recipes use the native Rust target.
+architecture. The Arch package recipe also uses the native Rust target.
 
 ```sh
 cargo build --release --locked
@@ -357,14 +357,10 @@ a temporary CA and loopback networking, so production memory and CPU vary.
 
 ## Packaging
 
-Run `packaging/stage-aur.sh /path/to/new-directory` on Arch to generate a
-checksummed PKGBUILD and .SRCINFO for the current commit. Verify them against
-the release tag before submission. The Omarchy recipe also needs its upstream
-watch and the generated entry in `release/owners.json`.
-
-See the [release and submission guide](packaging/README.md) for the
-[AUR recipe](packaging/aur), [Omarchy recipe](packaging/omarchy/grokbot-headless-rs),
-checksum generation and pre-submission checks.
+Run `packaging/stage-recipe.sh /path/to/new-directory` to get the
+[Omarchy recipe](packaging/omarchy/grokbot-headless-rs) with the checksum of the
+current commit. The [release guide](packaging/README.md) covers the checks before
+tagging and how new versions reach Omarchy.
 
 ## Uninstall
 
